@@ -7,5 +7,5 @@ try {
   Invoke-Checked npm.cmd test
   Invoke-Checked npm.cmd run build
 } finally { Pop-Location }
-Invoke-Checked .\mvnw.cmd -B -ntp -f server/pom.xml clean verify dependency:tree '-DoutputType=json' '-DoutputFile=target/tree.json'
+& "$PSScriptRoot/verify-migration.ps1" -Full
 Invoke-Checked node docs/baseline/check-tree.mjs I01 server/target/tree.json

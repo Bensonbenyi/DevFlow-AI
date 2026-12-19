@@ -122,3 +122,11 @@ Remove-Item Env:MAVEN_ARGS
 **迁移与重启**　空库启动返回 0 条。V2 副本共 72 条，迁移前、迁移后和两次启动后，按主键排序比较原任务列（含验收结论）、事件及补丁全行。三组摘要始终为 1b1b16858d8d0ae6ec7f95893203c49e、d05f05163cbd70f4dbb8478df5c9a47d、e4fa0c17c316f0afff599ca2c7d2e03d。两次不带标题重放远端任务 #79 都返回 200 和原记录，未创建 Git 缓存。业务库执行 setup 和 restart 后原数据摘要一致，浏览器核对新建表单、任务中心、#1 已通过状态、事件和补丁入口。
 
 **回归与后续**　类型检查、3 项 Vitest、Vite 构建、9 项 Java 单测、FlowIT、PublicGitIT、独立 MigrationIT 和 163 项依赖校验通过。#106 真实只读抓取公开仓库并进入待验收。模型均为替身，未新增付费调用。I02 计划内无未完成项。下一轮按 [I03](plans/I03-isolation.md) 验证容器隔离、固定提交和资源限制。
+
+## 2026-12-19 · I02 审查回归
+
+**事务时序**　用 javap 核对项目编译结果和 spring-tx 7.1.1。原有方法引用选中 transactional(Mono)，该重载使用 singleOrEmpty 等待完成。创建和领取现在显式传入 Mono。FlowIT 在 beforeCommit 暂停，另一条连接仍读不到新任务或新占位，下游未收到创建结果，执行器尚未启动。放行后执行器读到同一代次的 RUNNING 并成功写入 EDIT。创建提交回调抛错时没有返回成功结果，数据库无残留任务。
+
+**其他整改**　本机任务的排位、排队数、总数和分页统一身份范围，调度仍按全局 FIFO。补充非法页码提示。前端提交函数和按钮共用标题校验。
+
+**验证**　执行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1`。前端类型检查、3 项 Vitest、构建、9 项 Java 单测、3 项 FlowIT、1 项 MigrationIT 和 163 项依赖核对通过。FIFO 交接为 1024、1021 毫秒。自动迁移回归覆盖空库安装、V2 合成历史数据升级、两次启动重放与原记录比对，运行后确认临时库清理完成。可选外网 PublicGitIT 本轮未启用。

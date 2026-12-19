@@ -56,7 +56,9 @@ class Store {
             .bind("description",c.description()).bind("criteria",c.acceptanceCriteria()).bind("source",source).bind("sha",sha)
             .bind("title",c.title()).map(Store::map).one()
             .flatMap(j->event(j,"status","QUEUED").then(get(j.id())).map(job->new Created(job,true)));
-        return lockSlot().flatMap(free->replay(c).switchIfEmpty(insert)).as(tx::transactional);
+        Mono<Created> result=lockSlot().flatMap(free->replay(c).switchIfEmpty(insert));
+        // Mono 重载通过 singleOrEmpty 等待事务完成，提交失败时不会向 API 发出创建结果。
+        return tx.transactional(result);
     }
     /** 入队和领取统一先锁唯一名额，锁只持续到短事务结束。 */
     Mono<Boolean> lockSlot(){
@@ -65,7 +67,7 @@ class Store {
     }
     /** 严格锁定队首，代次、占位和事件全部提交后才向执行器返回任务。 */
     Mono<Job> claim(){
-        return lockSlot().filter(Boolean::booleanValue).flatMap(free->db.sql("""
+        Mono<Job> result=lockSlot().filter(Boolean::booleanValue).flatMap(free->db.sql("""
             update tasks set status='RUNNING',phase='PREPARE',attempt=attempt+1,started_at=clock_timestamp()
             where status='QUEUED' and id=(
               select id from tasks where status='QUEUED' order by queued_at,id limit 1 for update)
@@ -73,8 +75,9 @@ class Store {
             """).map(Store::map).one())
             .flatMap(j->db.sql("update execution_slots set task_id=:id,attempt=:a where id=1 and task_id is null")
                 .bind("id",j.id()).bind("a",j.attempt()).fetch().rowsUpdated().map(Store::one)
-                .then(event(j,"status","RUNNING")).then(get(j.id())))
-            .as(tx::transactional);
+                .then(event(j,"status","RUNNING")).then(get(j.id())));
+        // 保持单值事务边界，禁止直接将事务内的 Flux 元素交给执行器。
+        return tx.transactional(result);
     }
 
     record Summary(String id,String title,String status,Long position,Instant queuedAt,Instant startedAt,Instant finishedAt){}
@@ -84,12 +87,13 @@ class Store {
         OffsetDateTime value=row.get(name,OffsetDateTime.class);
         return value==null?null:value.toInstant();
     }
-    /** 一条语句读取名额、全队排名和分页摘要，空页也返回同一快照的计数。 */
+    /** 名额全局共享，排队统计与历史列表均限本机身份，排名不受分页影响。 */
     Mono<Page> list(int page,int size){
         Failure.require(page>=1 && size>=1 && size<=100,"INVALID_PAGE");
         return db.sql("""
             with queue as (
-              select id,row_number() over(order by queued_at,id) as position from tasks where status='QUEUED'
+              select id,row_number() over(order by queued_at,id) as position
+              from tasks where creator_id='local' and status='QUEUED'
             ), stats as (
               select (task_id is not null)::int as running,(select count(*) from queue) as queued,
                      (select count(*) from tasks where creator_id='local') as total from execution_slots where id=1

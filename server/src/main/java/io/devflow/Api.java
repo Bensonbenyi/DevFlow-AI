@@ -123,6 +123,7 @@ class Api {
         }
         String message=switch(f.getMessage()){
             case "INVALID_TITLE" -> "标题须为 1 到 80 字";
+            case "INVALID_PAGE" -> "页码从 1 开始，每页可显示 1 到 100 条任务";
             case "REQUEST_CONFLICT" -> "该请求号已用于其他任务内容";
             case "FETCH_FAILED" -> "无法读取指定仓库或分支";
             case "KEY_REQUIRED" -> "请配置 ZHIPU_API_KEY 后重启服务";

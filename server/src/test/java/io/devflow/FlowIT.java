@@ -11,6 +11,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.*;
 import org.springframework.test.web.reactive.server.WebTestClient;
+import org.springframework.transaction.reactive.TransactionSynchronization;
+import org.springframework.transaction.reactive.TransactionSynchronizationManager;
 import reactor.core.publisher.*;
 import reactor.test.StepVerifier;
 import static io.devflow.Repositories.git;
@@ -118,10 +120,97 @@ class FlowIT {
     }
     /** 清理本次测试隔离的 Git 文件。 */
     @AfterEach void clearFixture(){Runner.cleanup(repos.root).block(Duration.ofSeconds(10));}
+    /** 在事务体已经产生结果、数据库尚未提交时暂停，独立连接可检查真实可见性。 */
+    class CommitGate extends Store {
+        final Sinks.One<Void> entered=Sinks.one(),release=Sinks.one();
+        /** 使用与正式服务相同的连接池和事务管理器。 */
+        CommitGate(){super(FlowIT.this.store.db,FlowIT.this.store.tx);}
+        /** 写入事件时注册提交回调，避免在事务体内提前阻塞结果产生。 */
+        @Override Mono<Void> event(Job job,String type,String message){
+            return super.event(job,type,message).then(TransactionSynchronizationManager.forCurrentTransaction()
+                .doOnNext(manager->manager.registerSynchronization(new TransactionSynchronization(){
+                    /** 通知测试线程已进入提交阶段，等待放行或注入失败。 */
+                    @Override public Mono<Void> beforeCommit(boolean readOnly){
+                        entered.tryEmitEmpty();
+                        return release.asMono().timeout(Duration.ofSeconds(10));
+                    }
+                })).then());
+        }
+    }
+    /** 明确检查下游首次收到值的时机，不能只检查最终完成信号。 */
+    @Test void commitVisibility()throws Exception{
+        for(int i=0;!runner.ready&&i<100;i++)Thread.sleep(100);
+        assertTrue(runner.ready);
+        fakes.pause=true;
+        try{
+            var input=command("commit").validate();
+            var createGate=new CommitGate();
+            var created=new AtomicBoolean();
+            var pending=createGate.create(input,"LOCAL","a".repeat(40)).doOnNext(c->created.set(true)).toFuture();
+            createGate.entered.asMono().block(Duration.ofSeconds(5));
+            assertFalse(created.get());
+            assertTrue(store.replay(input).blockOptional().isEmpty());
+            createGate.release.tryEmitEmpty();
+            long id=pending.get(5,java.util.concurrent.TimeUnit.SECONDS).job().id();
+            assertEquals("QUEUED",store.get(id).block().status());
+
+            var claimGate=new CommitGate();
+            var started=new AtomicBoolean();
+            var probe=new Runner(claimGate,repos,runner.agent){
+                /** 执行器第一次访问数据库时必须能读到占位并写入 EDIT。 */
+                @Override public Mono<Void> run(Job job){
+                    started.set(true);
+                    Store observer=FlowIT.this.store;
+                    return observer.active().switchIfEmpty(Mono.error(new AssertionError("未占位")))
+                        .doOnNext(active->assertEquals(job,active))
+                        .then(observer.event(job,"phase","EDIT")).then(observer.settle(job,null,"INTERRUPTED"));
+                }
+            };
+            probe.ready=true;
+            var execution=probe.tick().toFuture();
+            claimGate.entered.asMono().block(Duration.ofSeconds(5));
+            assertFalse(started.get());
+            assertEquals("QUEUED",store.get(id).block().status());
+            assertTrue(store.active().blockOptional().isEmpty());
+            claimGate.release.tryEmitEmpty();
+            execution.get(5,java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(started.get());
+            assertEquals(List.of("QUEUED","RUNNING","EDIT","FAILED / INTERRUPTED"),
+                store.events(id,0).map(Event::message).collectList().block());
+
+            var failed=new CommitGate();
+            var rejected=command("rejected-commit").validate();
+            failed.release.tryEmitError(new IllegalStateException("commit rejected"));
+            StepVerifier.create(failed.create(rejected,"LOCAL","b".repeat(40)))
+                .expectErrorMessage("commit rejected").verify(Duration.ofSeconds(5));
+            assertTrue(store.replay(rejected).blockOptional().isEmpty());
+        }finally{fakes.pause=false;}
+    }
+    /** 临时插入其他身份的队首，确认它不会改变本机列表的条数和排位。 */
+    @Test void localQueueScope(){
+        long before=store.list(1,1).block().total();
+        String sha="a".repeat(40);
+        var page=store.tx.execute(tx->{
+            tx.setRollbackOnly();
+            return store.create(command("other").validate(),"LOCAL",sha)
+                .flatMap(other->store.db.sql("update tasks set creator_id='other' where id=:id")
+                    .bind("id",other.job().id()).then())
+                .then(store.create(command("visible").validate(),"LOCAL",sha))
+                .then(store.list(1,10));
+        }).single().block(Duration.ofSeconds(5));
+        assertEquals(before+1,page.total());
+        assertEquals(1,page.queued());
+        assertEquals(1,page.items().getFirst().position());
+        assertEquals(before,store.list(1,1).block().total());
+    }
     /** 验证版本固定、并发、事务、回放、补丁与验收。 */
     @Test void lifecycle()throws Exception{
         String origin="http://127.0.0.1:"+port;
         web=WebTestClient.bindToServer().baseUrl(origin).defaultHeader("Origin",origin).responseTimeout(Duration.ofSeconds(12)).build();
+        for(String query:List.of("page=0","size=0","size=101"))
+            web.get().uri("/api/v1/tasks?"+query).exchange().expectStatus().isBadRequest().expectBody()
+                .jsonPath("$.code").isEqualTo("INVALID_PAGE")
+                .jsonPath("$.message").isEqualTo("页码从 1 开始，每页可显示 1 到 100 条任务");
         web.get().uri("/api/v1/options").exchange().expectStatus().isOk().expectBody()
             .jsonPath("$.user").isEqualTo("local").jsonPath("$.v").isEqualTo(1).jsonPath("$.thinking").isEqualTo(true)
             .jsonPath("$.repositories[0].path").doesNotExist();

@@ -13,6 +13,8 @@ const task=ref<Task>(), diff=ref(''), comment=ref('')
 const title=ref("修复空白用户名的问候语")
 const file=ref('Greeting.java'), description=ref('为空白用户名返回访客问候，保留方法签名')
 const titleLength=computed(()=>Array.from(title.value.trim()).length)
+// 提交入口与按钮共用校验，按 Unicode 码点计数，避免误判表情字符。
+const validTitle=computed(()=>titleLength.value>=1 && titleLength.value<=80)
 const criteria=ref('null、空串和纯空格返回 Hello, guest!，Alice 返回 Hello, Alice!')
 const {entries,connect,close,reconnecting}=useTaskEvents()
 // 将请求失败显示在当前页面，保留表单输入。
@@ -21,7 +23,7 @@ api<Options>('/options').then(o=>options.value=o).catch(fail)
 let last='', requestId=''
 /** 重试相同输入时复用请求号，提交成功后才清除。 */
 async function submit(){
-  if(!repo.value||busy.value||!title.value.trim())return
+  if(!repo.value||busy.value||!options.value?.configured||!validTitle.value)return
   const {repoId,branch}=repo.value
   const form={title:title.value.trim(),repoId,branch,file:file.value,description:description.value,acceptanceCriteria:criteria.value}
   if(last!==JSON.stringify(form)){last=JSON.stringify(form);requestId=crypto.randomUUID()}
@@ -89,7 +91,8 @@ async function review(decision:string){
 <label>任务标题（{{titleLength}} / 80）<input required v-model="title" placeholder="简述本次修改"></label>
 <label>修改说明<textarea required maxlength="4000" rows="3" v-model="description"></textarea></label>
 <label>验收条件（最多 1,000 字）<textarea required maxlength="1000" rows="3" v-model="criteria"></textarea></label>
-<div class="actions"><button :disabled="busy||!options.configured||!title.trim()||titleLength>80">{{busy?'提交中…':'提交任务　→'}}</button></div>
+<p v-if="!validTitle" role="alert">标题去掉首尾空白后须为 1 到 80 字</p>
+<div class="actions"><button :disabled="busy||!options.configured||!validTitle">{{busy?'提交中…':'提交任务　→'}}</button></div>
 </form>
 <aside><section class="panel"><h2>执行配置</h2>
 <dl><dt>Agent</dt><dd>{{options.agent}}</dd><dt>模型</dt><dd>{{options.model}}</dd><dt>思考模式</dt><dd class="green">● 已开启</dd></dl>

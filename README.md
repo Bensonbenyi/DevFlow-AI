@@ -20,14 +20,15 @@
 ```
 
 - setup 首次创建 `.env`、随机本机数据库密码文件 `.local/db.env` 和独立示例仓库，初始化 PostgreSQL 17.12。Compose 端口仅映射到 127.0.0.1 的 55437。Flyway 用 flow_migrate 分别迁移 devflow 和 devflow_test，程序只用 flow_app。再次执行不会重建数据。已有卷必须保留配套的 db.env。升级已有 V1 或 V2 数据库时，先确认无任务执行，执行 setup 迁移到 V3，再启动新版 JAR。
-- verify 执行 `npm ci`、`npm run typecheck`、`npm test`、`npm run build`，再执行 Maven clean verify 和依赖树比对。它只在测试库写入合成任务，使用本地裸仓库和模拟模型。不要让其他测试实例同时占用该库。
+- verify 执行 `npm ci`、`npm run typecheck`、`npm test`、`npm run build`，再执行 Maven clean verify 和依赖树比对。常规集成测试在 devflow_test 写入合成任务，使用本地裸仓库和模拟模型。不要让其他测试实例同时占用该库。
+- 默认回归包含迁移验收，也可在 setup 后单独运行 `.\scripts\verify-migration.ps1`。脚本为每次运行新建两个随机后缀的临时库，一个从空库安装，另一个先迁移到 V2 并写入已验收的远端任务、事件和补丁，再升级到最新版。MigrationIT 重启服务并重放旧请求，脚本比对历史数据后清理临时库。使用真实 I01 副本的[手工步骤](docs/iterations.md#i02-results)仍可单独运行。
 - 需要前台调试时可单独使用 `.\scripts\start.ps1`，用 Ctrl+C 停止。只允许一个服务实例连接同一业务库。开发时另起 `cd web; npm.cmd run dev`，通过 Vite 代理访问后端。发布包已包含静态页面，无需 Node 服务。
 - 单机预算按 2 核、4 GB、40 GB SSD 设计。脚本启用 2 个 JVM 可见 CPU、128–512 MiB 堆，R2DBC 连接数 1–4，PostgreSQL 限额 512 MiB、共享缓冲 128 MB。构建与演示分开。不要对公网开放，仅允许回环同源访问。
 - 私有数据目录 `.local` 包含 Git 缓存、应用运行副本、日志和示例库，勿提交。备份时同时保留数据库与缓存，避免固定提交丢失。当前单用户身份为 local。
 
 ### 队列接口
 
-`GET /api/v1/tasks?page=1&size=10` 返回总容量 capacity、占用数 running、排队数 queued、总数 total 和按任务号倒序的 items。页码从 1 开始，每页 1～100 项。position 只对排队任务有值，跨页按全队计算。
+`GET /api/v1/tasks?page=1&size=10` 返回总容量 capacity、占用数 running、排队数 queued、总数 total 和按任务号倒序的 items。页码从 1 开始，每页 1～100 项。名额全局共享。排队数、历史总数和列表均按本机身份 local 统计，position 只对排队任务有值，跨页计算。
 
 `POST /api/v1/tasks` 新增 title，旧请求省略时从说明取前 80 字。新建返回 201 和 QUEUED，重放相同请求返回 200 和原任务，复用请求号提交不同内容返回 409。详情、事件流、下载和验收沿用原路径。
 
