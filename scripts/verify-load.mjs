@@ -1,0 +1,59 @@
+// 在测试端口使用三个隔离登录会话，统计 HTTP 列表和浏览器实际渲染日志的延迟。
+import {chromium} from '../.local/i05/node_modules/playwright-core/index.mjs'
+import assert from 'node:assert/strict'
+import {randomUUID} from 'node:crypto'
+const [port,id]=process.argv.slice(2)
+const origin='http://127.0.0.1:'+port
+const browser=await chromium.launch({channel:'chrome'})
+// 只向本机临时端口提交登录和开户信息。
+async function post(context,path,data){
+  const {token}=await (await context.request.get(origin+'/api/v1/csrf')).json()
+  const response=await context.request.post(origin+'/api/v1/'+path,{data,headers:{Origin:origin,'X-CSRF-TOKEN':token}})
+  assert.ok(response.ok(),path+' '+response.status())
+}
+// 取排序后的第 95 百分位。
+function p95(values){return values.sort((a,b)=>a-b)[Math.ceil(values.length*.95)-1]}
+try{
+  const admin=await browser.newContext(),clients=[admin]
+  await post(admin,'login',{username:'admin',password:process.env.DEVFLOW_ADMIN_PASSWORD})
+  for(let i=0;i<2;i++){
+    const user={username:'load'+randomUUID().slice(0,8),password:randomUUID()}
+    await post(admin,'admin/users',user)
+    const context=await browser.newContext()
+    await post(context,'login',user)
+    clients.push(context)
+  }
+  const page=await admin.newPage()
+  await page.goto(origin+'/#/'+id)
+  await page.locator('.entry').first().waitFor({timeout:15000})
+  // DOM 变化后在下一帧采样，时间从服务端写日志前开始计算。
+  await page.evaluate(()=>{
+    window.samples=[]
+    new MutationObserver(()=>requestAnimationFrame(()=>{
+      const rows=[...document.querySelectorAll('.entry')].filter(row=>row.textContent.includes('sample-'))
+      for(const row of rows.slice(window.samples.length)){
+        const [,n,start]=row.textContent.match(/sample-(\d+)-(\d+)/)
+        window.samples.push([Number(n),Date.now()-Number(start)])
+      }
+    })).observe(document.body,{childList:true,subtree:true})
+  })
+  console.log('READY')
+  const elapsed=[],start=Date.now()
+  for(let i=0;i<36;i++){
+    await new Promise(resolve=>setTimeout(resolve,Math.max(0,start+i*5000-Date.now())))
+    await Promise.all(clients.map(async client=>{
+      const begin=performance.now()
+      const response=await client.request.get(origin+'/api/v1/tasks?view=team')
+      assert.ok(response.ok())
+      const queue=await response.json()
+      assert.equal(queue.running,1)
+      elapsed.push(Math.ceil(performance.now()-begin))
+    }))
+  }
+  await page.waitForFunction(()=>window.samples.length>=180,null,{timeout:18000})
+  const samples=await page.evaluate(()=>window.samples)
+  assert.deepEqual(samples.map(([n])=>n),Array.from({length:180},(_,i)=>i+1))
+  const list=p95(elapsed),logs=p95(samples.map(([,ms])=>ms))
+  console.log('list n='+elapsed.length+' p95-ms='+list+' logs n='+samples.length+' p95-ms='+logs)
+  assert.ok(list<=1000&&logs<=2000)
+}finally{await browser.close()}

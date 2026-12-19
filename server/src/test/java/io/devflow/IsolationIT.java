@@ -156,6 +156,7 @@ class IsolationIT {
         Instant start=Instant.now().minusSeconds(300-budget);
         Job job=new Job(3,1,input,"LOCAL",sha,"RUNNING","PREPARE",1,1,start,start,null,null,null);
         Job stopped=new Job(3,1,input,"LOCAL",sha,"STOPPING","EDIT",2,2,start,start,"TIMEOUT",null,null);
+        when(store.get(job.id())).thenReturn(Mono.just(job));
         when(store.event(any(),anyString(),anyString())).thenReturn(Mono.empty());
         when(store.event(any(),anyString(),anyString(),any())).thenReturn(Mono.empty());
         when(store.stopping(job)).thenReturn(gate.asMono());

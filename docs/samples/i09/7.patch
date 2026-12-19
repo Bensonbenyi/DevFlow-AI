@@ -1,0 +1,55 @@
+diff --git a/Greeting.java b/Greeting.java
+index 454da22..354ce1c 100644
+--- a/Greeting.java
++++ b/Greeting.java
+@@ -1,5 +1,15 @@
++/**
++ * 问候工具类，提供根据姓名生成问候语的方法。
++ */
+ public class Greeting {
++    /**
++     * 生成问候语：当 name 为 null、空字符串或纯空白字符时，
++     * 使用 "guest"（访客）作为称呼；否则使用传入的姓名。
++     *
++     * @param name 姓名，可为 null、空串或纯空格
++     * @return 形如 "Hello, guest!" 或 "Hello, Alice!" 的问候字符串
++     */
+     public static String hello(String name) {
+-        return "Hello, " + name + "!";
++        return "Hello, " + (name == null || name.isBlank() ? "guest" : name) + "!";
+     }
+ }
+diff --git a/GreetingTest.java b/GreetingTest.java
+new file mode 100644
+index 0000000..4c2ae30
+--- /dev/null
++++ b/GreetingTest.java
+@@ -0,0 +1,27 @@
++/**
++ * Greeting 的独立测试类。
++ * 使用 Java 内置的 main 方法与 assert 语句验证 Greeting.hello 的四种输入，
++ * 不依赖任何第三方测试库。运行时需开启断言：java -ea GreetingTest
++ */
++public class GreetingTest {
++    /**
++     * 程序入口：依次执行四个断言用例，全部通过后输出提示信息。
++     *
++     * @param args 命令行参数（未使用）
++     */
++    public static void main(String[] args) {
++        // 用例 1：null 应被当作访客，返回 Hello, guest!
++        assert "Hello, guest!".equals(Greeting.hello(null)) : "null 应返回 Hello, guest!";
++
++        // 用例 2：空字符串应被当作访客，返回 Hello, guest!
++        assert "Hello, guest!".equals(Greeting.hello("")) : "空串应返回 Hello, guest!";
++
++        // 用例 3：纯空格应被当作访客，返回 Hello, guest!
++        assert "Hello, guest!".equals(Greeting.hello("   ")) : "纯空格应返回 Hello, guest!";
++
++        // 用例 4：正常姓名 Alice 应原样出现在问候语中
++        assert "Hello, Alice!".equals(Greeting.hello("Alice")) : "Alice 应返回 Hello, Alice!";
++
++        System.out.println("GreetingTest: 全部 4 个断言通过");
++    }
++}
+\ No newline at end of file

@@ -2,7 +2,7 @@
 
 [产品需求](../PRD.md) · [技术设计](../TECHNICAL.md) · [固定依赖](../DEPENDENCIES.md) · [会话记录](../iterations.md)
 
-**实习面试主线共 8 个开发步骤。** [I01a](I01a-foundation.md) → I01b → I01c 完成[本机 MVP](I01-local-mvp.md)，再按 I02～I06 完成[面试演示](../DEMO.md)。I06 是本次交付终点。多人功能与 P、X 计划仅按需选择，不自动排入下一轮。
+**实习面试主线共 8 个开发步骤。** [I01a](I01a-foundation.md) → I01b → I01c 完成[本机 MVP](I01-local-mvp.md)，再按 I02～I06 完成[面试演示](../DEMO.md)。本轮已扩展到 I09，多人功能和验证状态见 [I09 验收记录](../I09-results.md)。P、X 计划仍按需选择。
 
 **资源边界**　所有服务器每台最多 2 核 4 GB。默认 1 台同时运行应用、PostgreSQL 和最多一个任务容器。若实测出现数据库争用，可用第 2 台同规格服务器运行数据库。详见[技术设计 §4](../TECHNICAL.md)。
 

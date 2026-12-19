@@ -28,7 +28,7 @@ class MigrationIT {
     long start(String database,Path home){
         try(var context=new SpringApplicationBuilder(App.class).run("--server.port=0",
                 "--spring.r2dbc.url=r2dbc:postgresql://127.0.0.1:55437/"+database+suffix,
-                "--devflow.home="+home,"--ZHIPU_API_KEY=","--DEVFLOW_REMOTE=https://example.invalid/demo.git",
+                "--devflow.instance=migration-test","--devflow.home="+home,"--ZHIPU_API_KEY=","--DEVFLOW_REMOTE=https://example.invalid/demo.git",
                 "--DEVFLOW_BRANCH=main")){
             int port=((WebServerApplicationContext)context).getWebServer().getPort();
             String base="http://127.0.0.1:"+port;

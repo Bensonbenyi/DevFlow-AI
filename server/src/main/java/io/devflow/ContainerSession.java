@@ -134,7 +134,9 @@ final class ContainerSession implements ToolSession {
         String cid=owned();
         if(!cid.isEmpty()){
             if(!cid.matches("[0-9a-f]{64}"))throw new IOException();
-            docker("stop","--time=10",cid);
+            // 暂停中的容器可能拒绝 stop，仍按已核对的完整容器 ID 强制回收。
+            try{docker("stop","--time=10",cid);}
+            catch(IOException ignored){if(!cid.equals(owned()))throw ignored;}
             docker("rm","-f","-v",cid);
             if(!owned().isEmpty())throw new IOException();
         }

@@ -420,6 +420,80 @@ class FlowIT {
         }finally{process.destroyForcibly();}
     }
 
+    /** 可选三分钟实测，独立容器保持占位，控制面替身按秒写入带时间戳的日志。 */
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="I09_LOAD",matches="1")
+    void threeSessions()throws Exception{
+        Job job=streamJob("I09 load");
+        var worker=new ContainerSession(runner.runtime,job.id(),job.attempt());
+        Process browser=null;
+        try{
+            worker.prepare("Greeting.java","class Greeting {}");
+            var builder=new ProcessBuilder("node","../scripts/verify-load.mjs",""+port,""+job.id());
+            builder.environment().keySet().removeIf(k->k.startsWith("DB_")||k.equals("ZHIPU_API_KEY"));
+            browser=builder.redirectErrorStream(true).start();
+            var reader=browser.inputReader(java.nio.charset.StandardCharsets.UTF_8);
+            var first=java.util.concurrent.CompletableFuture.supplyAsync(()->reader.lines().findFirst().orElse(""));
+            assertEquals("READY",first.get(30,java.util.concurrent.TimeUnit.SECONDS));
+            var waits=new ArrayList<Long>();
+            var loop=new java.util.concurrent.CopyOnWriteArrayList<Long>();
+            // 记录向 Netty 事件循环投递探针的排队时间，以及取还连接的往返时间。
+            var pool=store.db.getConnectionFactory();
+            var netty=reactor.netty.http.HttpResources.get().onServer(false);
+            for(int n=1;n<=180;n++){
+                long start=System.nanoTime();
+                netty.execute(()->loop.add((System.nanoTime()-start)/1000));
+                Mono.from(pool.create()).flatMap(c->Mono.from(c.close())).block(Duration.ofSeconds(5));
+                waits.add((System.nanoTime()-start)/1000);
+                store.event(job,"log","sample-"+n+"-"+System.currentTimeMillis()).block();
+                Thread.sleep(Math.max(0,1000-(System.nanoTime()-start)/1000000));
+            }
+            assertTrue(browser.waitFor(20,java.util.concurrent.TimeUnit.SECONDS));
+            String report=String.join(" ",reader.lines().toList());
+            assertEquals(0,browser.exitValue(),report);
+            System.out.println("I09 #"+job.id()+" "+report+" loop-p95-us="+loop.stream().sorted().toList().get(170)
+                +" acquire-close-p95-us="+waits.stream().sorted().toList().get(170));
+            System.out.println("I09 worker peak="+ContainerSession.docker("exec",worker.name,"cat","/sys/fs/cgroup/memory.peak"));
+            assertEquals(1,store.get(job.id()).block().attempt());
+        }finally{
+            if(browser!=null&&browser.isAlive())browser.destroyForcibly();
+            worker.cleanup().block();
+            store.settle(job,null,"INTERRUPTED").block();
+            fakes.pause=false;
+        }
+    }
+
+    /** 真实进程异常退出和保存中断均不得留下部分产物或继续占位。 */
+    @Test void failureSettlement()throws Exception{
+        var job=streamJob("save-failure");
+        try{
+            var faulty=new Store(store.db,store.tx){
+                /** 插入后中断事务，验证补丁和待验收状态一起回滚。 */
+                @Override Mono<Void> artifact(long id,String patch){
+                    return super.artifact(id,patch).then(Mono.error(new IllegalStateException("disk fixture")));
+                }
+            };
+            String patch="diff --git a/A b/A\n--- a/A\n+++ b/A\n@@ -1 +1 @@\n-x\n+y\n";
+            new Runner(faulty,repos,runner.agent,runner.runtime).finish(job,new Runner.Result(patch,null),Mono.empty()).block();
+            assertEquals("ARTIFACT_FAILED",store.get(job.id()).block().reason());
+            assertThrows(Failure.class,()->store.diff(job.id()).block());
+            assertNull(store.active().block());
+            var process=streamJob("process-exit");
+            var worker=new ContainerSession(runner.runtime,process.id(),process.attempt());
+            try{
+                worker.prepare("Greeting.java","class Greeting {}");
+                ContainerSession.docker("kill",worker.name);
+                var adapter=new BuiltinAgentAdapter(c->reply->Mono.just(action("read_file","{}")));
+                var failure=assertThrows(Failure.class,()->adapter.run(process,worker,call->
+                    store.event(process,"log",call.summary(),call)).block(Duration.ofSeconds(5)));
+                assertEquals("AGENT_FAILED",failure.getMessage());
+                runner.finish(process,new Runner.Result(null,failure.getMessage()),worker.cleanup()).block();
+                assertEquals("AGENT_FAILED",store.get(process.id()).block().reason());
+                assertNull(store.active().block());
+            }finally{worker.cleanup().block();}
+        }finally{fakes.pause=false;}
+    }
+
     /** 五个空闲订阅超过连接池上限，仍应同时收到心跳，且不占用事件序号。 */
     @Test void idleSubscribers()throws Exception{
         try{
@@ -598,17 +672,22 @@ class FlowIT {
             current.version(),current.seq(),current.createdAt(),current.startedAt(),null,null,null);
         StepVerifier.create(store.event(stale,"log","late")).expectErrorMessage("STATE_CONFLICT").verify();
         StepVerifier.create(store.settle(stale,"late",null)).expectErrorMessage("STATE_CONFLICT").verify();
-        var other=LoginSession.admin(origin).client();
+        // 成员排在管理员之前时仍按全局 FIFO 执行，取消队首不会消耗执行代次。
+        var other=member(web,origin,"q"+UUID.randomUUID().toString().substring(0,8),UUID.randomUUID().toString()).client();
+        long withdrawn=create(command("withdraw"));
         var next=command("second");
         long second=Long.parseLong(other.post().uri("/api/v1/tasks").bodyValue(new Command(next.requestId(),
             next.repoId(),next.branch(),next.file(),"second","4 checks","builtin","  第二项  ")).exchange()
             .expectStatus().isCreated().expectBody(Api.View.class).returnResult().getResponseBody().id());
         long third=create(command("third"));
+        for(int i=0;i<2;i++)post("/"+withdrawn+"/cancel",Map.of()).expectStatus().isOk()
+            .expectBody().jsonPath("$.status").isEqualTo("CANCELED");
+        assertEquals(0,store.get(withdrawn).block().attempt());
         web.get().uri("/api/v1/tasks?size=2").exchange().expectStatus().isOk().expectBody()
             .jsonPath("$.capacity").isEqualTo(1).jsonPath("$.running").isEqualTo(1).jsonPath("$.queued").isEqualTo(2)
             .jsonPath("$.items[0].position").isEqualTo(2).jsonPath("$.items[1].position").isEqualTo(1)
             .jsonPath("$.items[1].title").isEqualTo("第二项");
-        assertEquals(""+id,store.list(2,2).block().items().getFirst().id());
+        assertEquals(""+id,store.list(2,2).block().items().getLast().id());
         git(repo,"update-ref","refs/heads/main","refs/remotes/origin/version-b");
         post("",c).expectStatus().isOk().expectBody().jsonPath("$.id").isEqualTo(""+id);
         post("",new Command(c.requestId(),c.repoId(),c.branch(),c.file(),"fix","4 checks",null,"changed")).expectStatus().isEqualTo(409).expectBody().jsonPath("$.code").exists();

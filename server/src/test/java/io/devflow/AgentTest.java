@@ -30,6 +30,9 @@ class AgentTest {
     /** 核对分片、思考上下文和工具 ID，拒绝未完整结束的响应。 */
     @Test void streamProtocol()throws Exception{
         List<JsonNode> requests=new CopyOnWriteArrayList<>();
+        var partial=new CountDownLatch(1);
+        var resume=new CountDownLatch(1);
+        var finished=new CountDownLatch(1);
         HttpServer mock=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         mock.createContext("/api/paas/v4/chat/completions",exchange->{
             try(exchange){
@@ -50,7 +53,18 @@ class AgentTest {
                 body+="data: [DONE]\n\n";
                 exchange.getResponseHeaders().set("Content-Type","text/event-stream");
                 exchange.sendResponseHeaders(200,body.length());
-                exchange.getResponseBody().write(body.getBytes());
+                if(i==8){
+                    // 先发送左花括号，等待客户端取消才尝试写完整参数和结束帧。
+                    int split=body.indexOf("data: ",body.indexOf("data: ",1)+1);
+                    exchange.getResponseBody().write(body.substring(0,split).getBytes());
+                    exchange.getResponseBody().flush();
+                    partial.countDown();
+                    try{
+                        resume.await(5,TimeUnit.SECONDS);
+                        exchange.getResponseBody().write(body.substring(split).getBytes());
+                    }catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+                    finally{finished.countDown();}
+                }else exchange.getResponseBody().write(body.getBytes());
             }
         });
         mock.start();
@@ -89,7 +103,19 @@ class AgentTest {
                 assertTrue(r.get("tool_stream").asBoolean()&&r.get("stream").asBoolean());
                 assertEquals(r==requests.getLast()?6:3,r.get("tools").size());
             }
-        }finally{mock.stop(0);}
+            // 取消后不应重新订阅，迟到的剩余分片也不应调用任何文件工具。
+            var incomplete=GlmClient.session(model,command);
+            var pending=new BuiltinAgentAdapter(c->incomplete).round(incomplete,a->{
+                calls.incrementAndGet();
+                return "OK";
+            },call->Mono.empty(),1,"").toFuture();
+            assertTrue(partial.await(5,TimeUnit.SECONDS));
+            assertTrue(pending.cancel(true));
+            resume.countDown();
+            assertTrue(finished.await(5,TimeUnit.SECONDS));
+            assertEquals(8,requests.size());
+            assertEquals(0,calls.get());
+        }finally{resume.countDown();mock.stop(0);}
     }
     /** 使用虚拟时间检查超时和取消传播。 */
     @Test void limits(){

@@ -2,7 +2,7 @@
 
 [执行计划](plans/README.md) · [技术设计](TECHNICAL.md)
 
-I01 总验收 M01～M04 已通过。见[真实模型验收](#m01-live)与[工程回归记录](#i01-results)。正式基线为 [PRD v2.3](PRD.md) 和 [技术设计 v2.1](TECHNICAL.md)。从 [I01a](plans/I01a-foundation.md) 开始，目标为 [I06 面试交付](plans/I06-lifecycle.md)。每次会话结束时在下方复制一份模板，写入实际证据，不记录凭据、原始模型会话或内部推理。
+当前进度见 [I09 验收记录](I09-results.md) 与[五分钟演示](DEMO.md)。I01 总验收 M01～M04 已通过。见[真实模型验收](#m01-live)与[工程回归记录](#i01-results)。正式基线为 [PRD v2.3](PRD.md) 和 [技术设计 v2.1](TECHNICAL.md)。从 [I01a](plans/I01a-foundation.md) 开始，目标为 [I06 面试交付](plans/I06-lifecycle.md)。每次会话结束时在下方复制一份模板，写入实际证据，不记录凭据、原始模型会话或内部推理。
 
 ## 记录模板
 
@@ -230,3 +230,11 @@ Pop-Location
 执行 setup、web typecheck/test/build、Maven clean verify -Dit.test=FlowIT。19 单测和 10 项集成通过，余下一项旧断言要求失败任务没有任何操作。更新为只能重做且仍禁止下载后，单独复跑 FlowIT#blockedDownloads 通过。实库覆盖异人重做 403、缺基准 409、分支前移、审核 200/409、查询来源与下载审计。完整回归见 I09。
 
 真实智谱 glm-5.3-flash，演示成员 demo_i09，固定 833863724c13f70be781df658b2431a74435b307。#5 仅修复问候语，下载后驳回。#6 第二轮 AGENT_FAILED，无产物，诊断保留。明确要求只读 Greeting.java、每轮调用一个工具，从 #5 再次重做得到 #7。两个独立副本 git apply --check、应用、javac、java -ea Check 都输出 4 checks passed，#7 另编译并运行新增 GreetingTest 四条断言后通过。临时 Node 客户端提交验收后退出时触发 Windows libuv 断言，已独立查询数据库确认 ACCEPTED、审计与两个下载摘要一致，无重复提交。
+
+## I09 · 2026-12-19
+
+[验收矩阵与命令](I09-results.md) · [五分钟体验](DEMO.md)
+
+已完成开发机回归。完整 verify 启用 I05_BROWSER 和 I09_LOAD，19 单测、19 集成、4 前端测试及 I07 依赖树通过。Chrome #446 重连游标 0、10、0，#450 检查日志。三会话 #427 的 108 次列表 P95 为 19 ms，180 条日志显示 P95 为 484 ms。另跑 verify-restart、真实 GitHub 只读 #475、进程非零退出、保存失败、跨账号排队和分片取消成功。业务库 #5、#6、#7 使用真实智谱，#6 失败，#5 和 #7 补丁分别验证通过。Chrome 实测管理页、任务中心、账号切换、来源跳转、复制表单和旧记录隔离。
+
+未测目标 2 核 4 GB Linux 单机及局域网客户端。开发机数据只代表回环环境。真实远端分支前移沿用 I03 证据。本轮没有部署公网服务。后续优先在目标环境复测，再按需进入 P01。

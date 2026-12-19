@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(classes=App.class,webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties={"spring.r2dbc.url=r2dbc:postgresql://127.0.0.1:55437/devflow_test",
-        "devflow.home=target/real-git","DEVFLOW_REMOTE=https://github.com/octocat/Hello-World.git",
+        "devflow.instance=public-test","devflow.home=target/real-git","DEVFLOW_REMOTE=https://github.com/octocat/Hello-World.git",
         "DEVFLOW_BRANCH=master","ZHIPU_API_KEY="})
 @Import(PublicGitIT.OnlyModel.class)
 class PublicGitIT {
