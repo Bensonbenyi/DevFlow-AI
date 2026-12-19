@@ -150,3 +150,17 @@ Remove-Item Env:MAVEN_ARGS
 **AC11 脱敏**　#150 的替身向替换文本和模型标识注入虚构凭据。浏览器打开测试库 `/#/150`，第 2 轮和最终状态均显示“补丁未通过范围或内容检查”，未显示凭据或下载入口。下载接口返回 404，数据库没有该任务的补丁，扫描事件表、补丁表、测试与应用日志均未命中虚构密钥。验收后 `docker ps -a --filter label=devflow.instance` 无结果，名额为空，本轮临时数据库与 GitHub 临时分支均已清理。
 
 **结论**　本轮 8 项集成测试全部执行并通过，I03 计划内无未完成项。调试时修正了 Git 编译选项和 Windows 调用容器 Shell 的引号问题。会话用量未知。下一轮按 [I04](plans/I04-multi-file.md) 扩展多文件工具和补丁范围。AC11 的大日志截断仍属 I05 范围。
+
+## 2026-12-19 · I03 审查整改
+
+**启动与部署**　实例名和执行镜像在调度器创建前检查。默认标签统一放在 `application.properties`，构建脚本和运行时都接受 `DEVFLOW_WORKER_IMAGE`，任务按本次启动解析出的镜像 ID 创建。用打包后的 JAR 分别传入大写实例名和不存在的本地标签，两次都在启动阶段以退出码 1 结束，分别提示 `INVALID_INSTANCE` 和 `WORKER_IMAGE_UNAVAILABLE`。检查 JAR 目录，确认本机 Workspace 只留在测试源码。
+
+**回收和结算**　超时后并行执行容器清理与停止记录，两个操作均确认后才能结算。停止或结算回执丢失时先核对名额、代次和状态。连接中断等暂时性故障按两秒间隔重试，第一次和之后每 30 次重试记录脱敏告警。永久状态冲突中止写入并记录错误，未确认的名额保持占用。FlowIT 模拟首次 Docker 清理失败，测试库任务 #176 在重试期间保持占位，第二次确认清理后才释放。未实际关闭共用的 Docker 引擎。
+
+**进程与日志**　Docker 短命令在虚拟线程并发读取标准输出，128 KiB 输出完整返回，超过 1 MiB 继续排空并拒绝结果。任务协议的单行上限保持 512 KiB。补充替身异常正文、虚构凭据的日志断言。首次阻塞读取测试发现管道关闭后有迟到的异常堆栈，改由 Agent 在工作线程内转为工具结果。
+
+**复验**　独立 PowerShell 进程设置 `$env:JAVA_TOOL_OPTIONS='-DpublicGit=true'` 后运行 `.\scripts\verify.ps1`，类型检查、3 项 Vitest、前端构建、镜像构建、15 项单测、10 项集成测试和 163 项依赖核对通过，含空库与历史数据迁移、真实 GitHub 只读抓取。未开启会推送临时分支的 CloudIsolationIT。
+
+**阻塞与泄漏检查**　加载 `scripts/env.ps1` 后运行 `.\mvnw.cmd -B -ntp -f server/pom.xml verify "-DfullDeadline=true" "-DpublicGit=true"`。IsolationIT 用 Docker pause 暂停独立容器，让正式 Agent 的文件读取阻塞，同时挂起停止事务回执。完整等待 120 秒后验证管道退出、容器消失、写库恢复前未结算，恢复后仅按 TIMEOUT 结算一次。本轮 #206 真实只读抓取成功。复测结束后 Docker 无任务容器，测试库无占用名额或排队任务。日常回归用同一代码路径，预设任务已执行 112 秒。
+
+FlowIT 运行期间曾出现一次 Netty ByteBuf 泄漏告警，创建栈未定位到具体请求。将只检查 HTTP 状态的用例改为同时消费并核对响应体。使用 `.\mvnw.cmd -B -ntp -f server/pom.xml test "-Dtest=FlowIT" "-Dio.netty.leakDetection.level=paranoid"` 复跑 4 项测试均通过，未复现告警。该次复测不能单独证明原告警的根因。未进行 2 核 4 GB 整机压测。

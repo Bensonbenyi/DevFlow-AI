@@ -1,13 +1,8 @@
-/** 每个执行代次独占一个工作区，读写、收集和关闭共用同一把锁。 */
+/** 仅供本机契约对照与关闭时序测试，读写、收集和关闭共用同一把锁。 */
 package io.devflow;
 
 import java.nio.file.Path;
 import java.util.concurrent.Callable;
-
-interface ToolSession {
-    /** 仅执行当前代次的候选动作。 */
-    String act(Action action)throws Exception;
-}
 
 final class Workspace implements ToolSession {
     final FileTools tools;

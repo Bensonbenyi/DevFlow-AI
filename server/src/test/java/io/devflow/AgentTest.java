@@ -146,7 +146,7 @@ class AgentTest {
                 new org.springframework.r2dbc.connection.R2dbcTransactionManager(factory)));
         var repos=new Repositories(dir.resolve("unused").toString(),"","main");
         ModelClient model=new FlowIT.Fakes().mockModel();
-        var runner=new Runner(store,repos,new BuiltinAgentAdapter(model));
+        var runner=new Runner(store,repos,new BuiltinAgentAdapter(model),org.mockito.Mockito.mock(WorkerRuntime.class));
         runner.ready=true;
         var client=org.springframework.test.web.reactive.server.WebTestClient
             .bindToController(new Api(store,repos,runner,model)).build();

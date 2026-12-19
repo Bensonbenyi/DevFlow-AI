@@ -21,11 +21,12 @@ class Runner implements ExecutionRunner {
     final Store store;
     final Repositories repos;
     final AgentAdapter agent;
-    @org.springframework.beans.factory.annotation.Value("${devflow.instance:local}")
-    String instance="local";
+    private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(Runner.class);
+    final WorkerRuntime runtime;
     volatile boolean ready;
     /** 注入仓库、存储和 Agent 适配器。 */
-    Runner(Store store,Repositories repos,AgentAdapter agent){
+    Runner(Store store,Repositories repos,AgentAdapter agent,WorkerRuntime runtime){
+        this.runtime=runtime;
         this.store=store;this.repos=repos;this.agent=agent;
     }
 
@@ -39,7 +40,7 @@ class Runner implements ExecutionRunner {
     Path directory(Job j){return repos.root.resolve("work").resolve(j.id()+"-"+j.attempt());}
     /** 启动时清理遗留工作区，保留已记录的停止原因。 */
     Mono<Void> interrupt(Job j){
-        return new ContainerSession(instance,j.id(),j.attempt()).cleanup().then(cleanup(directory(j))).then(store.settle(j,null,j.reason()==null?"INTERRUPTED":j.reason()));
+        return new ContainerSession(runtime,j.id(),j.attempt()).cleanup().then(cleanup(directory(j))).then(store.settle(j,null,j.reason()==null?"INTERRUPTED":j.reason()));
     }
     /** 不跟随链接，清理失败时保留名额并重试。 */
     static Mono<Void> cleanup(Path dir){
@@ -60,7 +61,7 @@ class Runner implements ExecutionRunner {
     record Result(String patch,String error){}
     /** 按剩余总时限准备、编辑和检查文件，清理成功后才发布。 */
     public Mono<Void> run(Job j){
-        var workspace=new ContainerSession(instance,j.id(),j.attempt());
+        var workspace=new ContainerSession(runtime,j.id(),j.attempt());
         Duration remaining=Duration.between(Instant.now(),j.startedAt().plusSeconds(120));
         Mono<Result> execution=Mono.fromCallable(()->{
             String original=read(repos.cache(j.input().repoId()),j.sha(),j.input().file());
@@ -74,15 +75,78 @@ class Runner implements ExecutionRunner {
                     .subscribeOn(IO).onErrorMap(e->!(e instanceof Failure),e->new Failure("ARTIFACT_FAILED"))));
         return (remaining.isNegative()?Mono.<Result>error(new Failure("TIMEOUT")):execution.timeout(remaining))
             .onErrorResume(e->Mono.just(new Result(null,e instanceof Failure?e.getMessage():e instanceof TimeoutException?"TIMEOUT":"AGENT_FAILED")))
-            .flatMap(result->{
-                Mono<Job> state="TIMEOUT".equals(result.error())?
-                    store.stopping(j).retryWhen(Retry.fixedDelay(Long.MAX_VALUE,Duration.ofSeconds(2))
-                        .filter(e->!(e instanceof Failure))):Mono.just(j);
-                return state.flatMap(current->workspace.cleanup()
-                    .then(store.settle(current,result.patch(),result.error())
-                    .onErrorResume(e->store.active().filter(active->active.id()==j.id()&&active.attempt()==j.attempt())
-                        .flatMap(active->store.settle(active,null,result.error()==null?"ARTIFACT_FAILED":result.error()))
-                        .retryWhen(Retry.fixedDelay(Long.MAX_VALUE,Duration.ofSeconds(2))))));
+            .flatMap(result->finish(j,result,workspace.cleanup()));
+    }
+
+    /** 清理和停止记录互不等待。即使写库报错也必须等清理结束，且两者成功才允许结算。 */
+    Mono<Void> finish(Job j,Result result,Mono<Void> cleanup){
+        Mono<Job> state="TIMEOUT".equals(result.error())?stop(j):Mono.just(j);
+        return Mono.zipDelayError(cleanup.thenReturn(true),state)
+            .flatMap(pair->settle(pair.getT2(),result))
+            .onErrorResume(error->{
+                // 保留名额，避免把未知的数据库或清理状态当作已完成。日志不记录异常正文。
+                LOG.error("任务结算中止 task={} attempt={} type={}，请核对名额和任务状态",
+                    j.id(),j.attempt(),category(error));
+                return Mono.empty();
             });
+    }
+
+    /** 只接受同一代仍持有名额的任务，提交回执丢失时不得重复发布。 */
+    private Mono<Job> owner(Job j){
+        return store.active().filter(active->active.id()==j.id()&&active.attempt()==j.attempt())
+            .switchIfEmpty(Mono.defer(()->{
+                LOG.info("当前代次已不持有名额 task={} attempt={}，跳过重复写入",j.id(),j.attempt());
+                return Mono.empty();
+            }));
+    }
+
+    /** 停止事务可能已提交，重试时先读回状态，避免重复写入停止事件。 */
+    private Mono<Job> stop(Job j){
+        return Mono.defer(()->store.stopping(j)).onErrorResume(error->{
+            LOG.warn("停止记录待核对 task={} attempt={} type={}",j.id(),j.attempt(),category(error));
+            return Mono.defer(()->owner(j)).flatMap(active->{
+                if("STOPPING".equals(active.status())&&"TIMEOUT".equals(active.reason()))return Mono.just(active);
+                if(!"RUNNING".equals(active.status()))return Mono.error(new Failure("STATE_CONFLICT"));
+                if(temporary(error))return store.stopping(active);
+                return Mono.error(error);
+            }).retryWhen(databaseRetry(j,"STOPPING"));
+        });
+    }
+
+    /** 保存产物失败后只结算失败原因。已失去名额时结束，有状态冲突时禁止覆盖。 */
+    private Mono<Void> settle(Job j,Result result){
+        return Mono.defer(()->store.settle(j,result.patch(),result.error())).onErrorResume(error->{
+            LOG.warn("结算待核对 task={} attempt={} type={}",j.id(),j.attempt(),category(error));
+            return Mono.defer(()->owner(j)).flatMap(active->{
+                if(error instanceof Failure||!active.status().equals(j.status()))
+                    return Mono.<Void>error(new Failure("STATE_CONFLICT"));
+                String reason=result.error()==null?"ARTIFACT_FAILED":result.error();
+                return store.settle(active,null,reason);
+            }).retryWhen(databaseRetry(j,"SETTLE"));
+        });
+    }
+
+    /** 只重试连接中断、超时及驱动明确标注的暂时性故障，每分钟最多提示一次持续重试。 */
+    private Retry databaseRetry(Job j,String stage){
+        return Retry.fixedDelay(Long.MAX_VALUE,Duration.ofSeconds(2)).filter(Runner::temporary)
+            .doBeforeRetry(signal->{
+                if(signal.totalRetries()%30==0)
+                    LOG.warn("数据库重试 task={} attempt={} stage={} count={} type={}",
+                        j.id(),j.attempt(),stage,signal.totalRetries()+1,category(signal.failure()));
+            });
+    }
+
+    /** 业务冲突、约束失败及程序错误不能按数据库断线处理。 */
+    private static boolean temporary(Throwable e){
+        return e instanceof org.springframework.dao.TransientDataAccessException
+            ||e instanceof org.springframework.dao.DataAccessResourceFailureException
+            ||e instanceof org.springframework.transaction.CannotCreateTransactionException
+            ||e instanceof io.r2dbc.spi.R2dbcTransientException
+            ||e instanceof TimeoutException||e instanceof java.io.IOException;
+    }
+
+    /** 仅输出固定冲突码或异常类名，禁止输入文本进入日志。 */
+    private static String category(Throwable e){
+        return e instanceof Failure&&"STATE_CONFLICT".equals(e.getMessage())?"STATE_CONFLICT":e.getClass().getSimpleName();
     }
 }

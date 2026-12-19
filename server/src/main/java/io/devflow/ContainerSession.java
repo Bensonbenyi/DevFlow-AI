@@ -10,22 +10,22 @@ import reactor.core.scheduler.Schedulers;
 import reactor.util.retry.Retry;
 
 final class ContainerSession implements ToolSession {
+    private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(ContainerSession.class);
     private static final reactor.core.scheduler.Scheduler CLEANER=Schedulers.newBoundedElastic(1,8,"docker-clean");
     final String name;
     final long id;
     final int attempt;
-    private final String instance;
+    private final WorkerRuntime runtime;
     private Process process;
     private Worker.Channel channel;
     private boolean closed;
 
     /** 使用稳定实例标识，以便重启后定位同一代的遗留容器。 */
-    ContainerSession(String instance,long id,int attempt){
-        Failure.require(instance.matches("[a-z0-9-]{1,40}"),"INVALID_INSTANCE");
-        this.instance=instance;
+    ContainerSession(WorkerRuntime runtime,long id,int attempt){
+        this.runtime=runtime;
         this.id=id;
         this.attempt=attempt;
-        name="devflow-"+instance+"-"+id+"-"+attempt;
+        name="devflow-"+runtime.instance+"-"+id+"-"+attempt;
     }
 
     /** Docker 客户端只继承定位程序及连接引擎所需的环境。 */
@@ -39,17 +39,27 @@ final class ContainerSession implements ToolSession {
         return pb.start();
     }
 
-    /** 短命令仅返回 ID 等小结果，超时、截断和非零退出均视为未确认。 */
+    /** 并发排空输出，最多保留 1 MiB，超限或非正常退出均不能作为清理凭据。 */
     static String docker(String... args)throws Exception{
         Process p=launch(args);
+        int limit=1024*1024;
+        var output=new FutureTask<byte[]>(()->{
+            try(var in=p.getInputStream()){
+                byte[] data=in.readNBytes(limit+1);
+                if(data.length>limit)in.transferTo(OutputStream.nullOutputStream());
+                return data;
+            }
+        });
         try{
+            Thread.startVirtualThread(output);
             p.getOutputStream().close();
             if(!p.waitFor(25,TimeUnit.SECONDS)||p.exitValue()!=0)throw new IOException();
-            byte[] bytes=p.getInputStream().readNBytes(4097);
-            if(bytes.length>4096)throw new IOException();
+            byte[] bytes=output.get(2,TimeUnit.SECONDS);
+            if(bytes.length>limit)throw new IOException("DOCKER_OUTPUT_LIMIT");
             return new String(bytes,java.nio.charset.StandardCharsets.UTF_8).strip();
         }finally{
             if(p.isAlive())p.destroyForcibly().waitFor();
+            output.cancel(true);
         }
     }
 
@@ -60,8 +70,8 @@ final class ContainerSession implements ToolSession {
             "--cpus=1","--memory=512m","--memory-swap=512m","--pids-limit=128",
             "--user=101:101","--cap-drop=ALL","--security-opt=no-new-privileges","--read-only",
             "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777","--log-driver=none",
-            "--label=devflow.instance="+instance,"--label=devflow.task="+id,"--label=devflow.attempt="+attempt,
-            "devflow-worker:i03",Long.toString(id),Integer.toString(attempt));
+            "--label=devflow.instance="+runtime.instance,"--label=devflow.task="+id,"--label=devflow.attempt="+attempt,
+            runtime.imageId,Long.toString(id),Integer.toString(attempt));
         if(!cid.matches("[0-9a-f]{64}"))throw new IOException();
         process=launch("start","-ai",cid);
         channel=new Worker.Channel(id,attempt,new BufferedInputStream(process.getInputStream()),process.getOutputStream());
@@ -91,7 +101,7 @@ final class ContainerSession implements ToolSession {
     /** 用名称和全部标签过滤，禁止误删其他部署或代次。 */
     private String owned()throws Exception{
         return docker("ps","-aq","--no-trunc","--filter=name=^/"+name+"$",
-            "--filter=label=devflow.instance="+instance,"--filter=label=devflow.task="+id,
+            "--filter=label=devflow.instance="+runtime.instance,"--filter=label=devflow.task="+id,
             "--filter=label=devflow.attempt="+attempt);
     }
 
@@ -110,6 +120,10 @@ final class ContainerSession implements ToolSession {
     /** 引擎断开时保持占位，恢复后继续确认。 */
     Mono<Void> cleanup(){
         return Mono.<Void>fromCallable(()->{remove();return null;}).subscribeOn(CLEANER)
-            .retryWhen(Retry.fixedDelay(Long.MAX_VALUE,Duration.ofSeconds(2)));
+            .retryWhen(Retry.fixedDelay(Long.MAX_VALUE,Duration.ofSeconds(2)).doBeforeRetry(signal->{
+                if(signal.totalRetries()%30==0)
+                    LOG.warn("容器清理未确认 task={} attempt={} count={} type={}",id,attempt,
+                        signal.totalRetries()+1,signal.failure().getClass().getSimpleName());
+            }));
     }
 }

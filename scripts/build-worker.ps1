@@ -1,5 +1,11 @@
 ﻿# 构建独立文件工具镜像，只给 Docker 发送白名单类、Jackson 和已校验的 Git 源码。
 . "$PSScriptRoot/env.ps1"
+$image=$env:DEVFLOW_WORKER_IMAGE
+if(!$image){
+  $config=Get-Content server/src/main/resources/application.properties -Raw -Encoding utf8 | ConvertFrom-StringData
+  $image=$config['devflow.worker.image']
+}
+if(!$image){throw 'Missing devflow.worker.image'}
 $archive='.local/git.tar.xz'
 if(!(Test-Path $archive)){
   Invoke-Checked curl.exe -fsSL --retry 3 https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz -o $archive
@@ -13,5 +19,5 @@ New-Item -ItemType Directory -Force $classes | Out-Null
 foreach($name in 'Worker','Worker$Channel','GitProcess','FileTools','Command','Failure','Action'){
   Copy-Item -LiteralPath "server/target/classes/io/devflow/$name.class" -Destination $classes
 }
-Invoke-Checked docker build --platform linux/amd64 -f server/Dockerfile -t devflow-worker:i03 $context
-Invoke-Checked docker image inspect --format '{{.Id}}' devflow-worker:i03
+Invoke-Checked docker build --platform linux/amd64 -f server/Dockerfile -t $image $context
+Invoke-Checked docker image inspect --format '{{.Id}}' $image

@@ -5,6 +5,9 @@ import java.nio.file.*;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.atomic.*;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import static org.mockito.Mockito.*;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -163,7 +166,7 @@ class FlowIT {
 
             var claimGate=new CommitGate();
             var started=new AtomicBoolean();
-            var probe=new Runner(claimGate,repos,runner.agent){
+            var probe=new Runner(claimGate,repos,runner.agent,runner.runtime){
                 /** 执行器第一次访问数据库时必须能读到占位并写入 EDIT。 */
                 @Override public Mono<Void> run(Job job){
                     started.set(true);
@@ -210,8 +213,37 @@ class FlowIT {
         assertEquals(1,page.items().getFirst().position());
         assertEquals(before,store.list(1,1).block().total());
     }
+    /** 首次 Docker 回收失败时，真实数据库名额保持占用，确认无残留后才能释放。 */
+    @Test void cleanupRetry()throws Exception{
+        for(int i=0;!runner.ready&&i<100;i++)Thread.sleep(100);
+        assertTrue(runner.ready);
+        fakes.pause=true;
+        var direct=new Store(store.db,store.tx);
+        try{
+            var created=store.create(command("cleanup").validate(),"LOCAL","a".repeat(40)).block();
+            Job job=direct.claim().block();
+            assertEquals(created.job().id(),job.id());
+            var session=spy(new ContainerSession(runner.runtime,job.id(),job.attempt()));
+            var failed=Sinks.<Void>one();
+            doAnswer(call->{
+                failed.tryEmitEmpty();
+                throw new java.io.IOException("engine offline");
+            }).doCallRealMethod().when(session).remove();
+            var result=runner.finish(job,new Runner.Result(null,"AGENT_FAILED"),session.cleanup()).toFuture();
+            failed.asMono().block(Duration.ofSeconds(5));
+            assertEquals(job.id(),store.active().block().id());
+            assertFalse(direct.lockSlot().block());
+            assertFalse(result.isDone());
+            result.get(10,java.util.concurrent.TimeUnit.SECONDS);
+            verify(session,times(2)).remove();
+            assertTrue(store.active().blockOptional().isEmpty());
+            assertEquals("FAILED",store.get(job.id()).block().status());
+        }finally{fakes.pause=false;}
+    }
+
     /** 验证版本固定、并发、事务、回放、补丁与验收。 */
-    @Test void lifecycle()throws Exception{
+    @org.junit.jupiter.api.extension.ExtendWith(OutputCaptureExtension.class)
+    @Test void lifecycle(CapturedOutput logs)throws Exception{
         String origin="http://127.0.0.1:"+port;
         web=WebTestClient.bindToServer().baseUrl(origin).defaultHeader("Origin",origin).responseTimeout(Duration.ofSeconds(12)).build();
         for(String query:List.of("page=0","size=0","size=101"))
@@ -238,15 +270,16 @@ class FlowIT {
         StepVerifier.create(store.replay(rollback)).verifyComplete();
         var c=command("fix");
         long before=store.list(1,1).block().total();
-        post("",new Command("bad","greeting-demo","main","Greeting.java","x",null,null)).expectStatus().isBadRequest();
+        // 每次都消费响应体，避免仅检查状态码时遗留 Netty 缓冲区。
+        post("",new Command("bad","greeting-demo","main","Greeting.java","x",null,null)).expectStatus().isBadRequest().expectBody().jsonPath("$.code").exists();
         for(String title:List.of("  ","字".repeat(81)))
-            post("",new Command("bad","greeting-demo","main","Greeting.java","x","a",null,title)).expectStatus().isBadRequest();
-        post("",new Command("bad","cloud","main","Greeting.java","x","a","unknown")).expectStatus().isBadRequest();
-        post("",new Command("bad","https://host/repo","main","Greeting.java","x","a",null)).expectStatus().isForbidden();
+            post("",new Command("bad","greeting-demo","main","Greeting.java","x","a",null,title)).expectStatus().isBadRequest().expectBody().jsonPath("$.code").exists();
+        post("",new Command("bad","cloud","main","Greeting.java","x","a","unknown")).expectStatus().isBadRequest().expectBody().jsonPath("$.code").exists();
+        post("",new Command("bad","https://host/repo","main","Greeting.java","x","a",null)).expectStatus().isForbidden().expectBody().jsonPath("$.code").exists();
         fakes.pause=true;
         var override=GlmClient.JSON.valueToTree(c);
         ((tools.jackson.databind.node.ObjectNode)override).put("thinking",false);
-        post("",override).expectStatus().isBadRequest();
+        post("",override).expectStatus().isBadRequest().expectBody().jsonPath("$.code").exists();
         post("",new Command("oversize","greeting-demo","main","Greeting.java","fix","验".repeat(1001),null))
             .expectStatus().isBadRequest().expectBody().jsonPath("$.code").isEqualTo("INVALID_INPUT");
         var duplicates=Flux.range(0,2).flatMap(n->Mono.fromCallable(()->post("",c).expectBody(Api.View.class)
@@ -287,8 +320,8 @@ class FlowIT {
         assertEquals(""+id,store.list(2,2).block().items().getFirst().id());
         git(repo,"update-ref","refs/heads/main","refs/remotes/origin/version-b");
         post("",c).expectStatus().isOk().expectBody().jsonPath("$.id").isEqualTo(""+id);
-        post("",new Command(c.requestId(),c.repoId(),c.branch(),c.file(),"fix","4 checks",null,"changed")).expectStatus().isEqualTo(409);
-        post("",new Command(c.requestId(),c.repoId(),c.branch(),c.file(),"different","4 checks",null)).expectStatus().isEqualTo(409);
+        post("",new Command(c.requestId(),c.repoId(),c.branch(),c.file(),"fix","4 checks",null,"changed")).expectStatus().isEqualTo(409).expectBody().jsonPath("$.code").exists();
+        post("",new Command(c.requestId(),c.repoId(),c.branch(),c.file(),"different","4 checks",null)).expectStatus().isEqualTo(409).expectBody().jsonPath("$.code").exists();
         fakes.allowEdit.tryEmitEmpty();
         Job done=waitFor(id);
         checkHandoff(id,second);
@@ -333,26 +366,27 @@ class FlowIT {
             assertEquals(0,process.waitFor(),()->args.getFirst()+" "+output);
         }
         String review="/"+id+"/review";
-        post(review,new Api.Review("REJECT"," ")).expectStatus().isBadRequest();
+        post(review,new Api.Review("REJECT"," ")).expectStatus().isBadRequest().expectBody().jsonPath("$.code").exists();
         var results=Flux.merge(store.review(id,"ACCEPT","").materialize(),store.review(id,"ACCEPT","").materialize()).collectList().block();
         assertEquals(1,results.stream().filter(Signal::isOnNext).count());
-        post(review,new Api.Review("REJECT","again")).expectStatus().isEqualTo(409);
+        post(review,new Api.Review("REJECT","again")).expectStatus().isEqualTo(409).expectBody().jsonPath("$.code").exists();
         var cloud=new Command(UUID.randomUUID().toString(),"cloud","main","Greeting.java","reject","4 checks","builtin");
         long rejected=create(cloud);
         git(remote,"update-ref","refs/heads/main","refs/heads/version-b");
         assertEquals("PENDING_REVIEW",waitFor(rejected).status());
-        post("/"+rejected+"/review",new Api.Review("REJECT","needs revision")).expectStatus().isOk();
+        post("/"+rejected+"/review",new Api.Review("REJECT","needs revision")).expectStatus().isOk()
+            .expectBody().jsonPath("$.status").isEqualTo("REJECTED");
         assertEquals(sha,store.get(rejected).block().sha());
         assertEquals(diff,store.diff(rejected).block());
         git(remote,"update-ref","-d","refs/heads/main");
         var missing=new Command(UUID.randomUUID().toString(),"cloud","main","Greeting.java","missing","4 checks","builtin");
         post("",cloud).expectStatus().isOk().expectBody().jsonPath("$.id").isEqualTo(""+rejected);
-        post("",missing).expectStatus().isBadRequest();
+        post("",missing).expectStatus().isBadRequest().expectBody().jsonPath("$.code").exists();
         StepVerifier.create(store.replay(missing)).verifyComplete();
-        post("",new Command("bad","cloud","main","Greeting.java","x","a","unknown")).expectStatus().isBadRequest();
-        post("",new Command("bad","https://host/repo","main","Greeting.java","x","a",null)).expectStatus().isForbidden();
+        post("",new Command("bad","cloud","main","Greeting.java","x","a","unknown")).expectStatus().isBadRequest().expectBody().jsonPath("$.code").exists();
+        post("",new Command("bad","https://host/repo","main","Greeting.java","x","a",null)).expectStatus().isForbidden().expectBody().jsonPath("$.code").exists();
         web.post().uri("/api/v1/tasks").headers(h->h.set("Origin","https://untrusted.invalid"))
-            .bodyValue(c).exchange().expectStatus().isForbidden();
+            .bodyValue(c).exchange().expectStatus().isForbidden().expectBody().jsonPath("$.code").exists();
         for(var entry:Map.of("redact","DIFF_BLOCKED","empty","NO_CHANGES","loop","STEP_LIMIT","escape","TOOL_DENIED","timeout","TIMEOUT").entrySet()){
             long failed=create(command(entry.getKey()));
             var failure=waitFor(failed);
@@ -363,7 +397,7 @@ class FlowIT {
                 assertFalse(history.toString().contains("fixtureI03Leak"));
                 assertFalse(web.get().uri("/api/v1/tasks/"+failed).exchange().expectStatus().isOk()
                     .expectBody(String.class).returnResult().getResponseBody().contains("fixtureI03Leak"));
-                web.get().uri("/api/v1/tasks/"+failed+"/diff?download=true").exchange().expectStatus().isNotFound();
+                web.get().uri("/api/v1/tasks/"+failed+"/diff?download=true").exchange().expectStatus().isNotFound().expectBody().jsonPath("$.code").exists();
             }
             if(entry.getKey().equals("timeout")){
                 var states=history.stream().filter(event->event.type().equals("status")).map(Event::message).toList();
@@ -375,12 +409,13 @@ class FlowIT {
                     entry.getValue().equals(event.call().outcome())));
             if(entry.getKey().equals("loop"))
                 assertEquals(8,history.stream().filter(event->event.call()!=null && event.call().outcome().equals("STARTED")).count());
-            web.get().uri("/api/v1/tasks/"+failed+"/diff").exchange().expectStatus().isNotFound();
+            web.get().uri("/api/v1/tasks/"+failed+"/diff").exchange().expectStatus().isNotFound().expectBody().jsonPath("$.code").exists();
         }
         long pending=create(command("pending"));
         assertEquals("PENDING_REVIEW",waitFor(pending).status());
         
         assertEquals(diff,store.diff(id).block());
         assertEquals("ACCEPTED",store.get(id).block().status());
+        assertFalse(logs.getAll().contains("fixtureI03Leak"));
     }
 }

@@ -28,10 +28,7 @@ class BuiltinAgentAdapter implements AgentAdapter {
             long start=System.nanoTime();
             return Mono.defer(()->session.next(result)).timeout(Duration.ofSeconds(60))
                 .switchIfEmpty(Mono.error(new Failure("AGENT_FAILED")))
-                .flatMap(action->Mono.fromCallable(()->workspace.act(action))
-                    .subscribeOn(Repositories.IO)
-                    .map(reply->new Turn(action,reply,null))
-                    .onErrorResume(error->Mono.just(new Turn(action,null,reason(error)))))
+                .flatMap(action->Mono.fromCallable(()->invoke(workspace,action)).subscribeOn(Repositories.IO))
                 .onErrorResume(error->Mono.just(new Turn(null,null,reason(error))))
                 .flatMap(turn->{
                     String outcome=turn.failure()!=null?turn.failure():"NO_MATCH".equals(turn.reply())?"NO_MATCH":"OK";
@@ -45,6 +42,12 @@ class BuiltinAgentAdapter implements AgentAdapter {
         }));
     }
     private record Turn(Action action,String reply,String failure){}
+
+    /** 在工作线程内转换错误，避免超时关闭管道后迟到的异常被 Reactor 直接写入日志。 */
+    private static Turn invoke(ToolSession workspace,Action action){
+        try{return new Turn(action,workspace.act(action),null);}
+        catch(Exception error){return new Turn(action,null,reason(error));}
+    }
 
     /** 仅向持久化事件传递平台定义的错误码，避免泄露工具参数。 */
     private static String reason(Throwable error){
