@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {api,base,type Task,type Preview,type Options} from '../../api'
 import {describe,progressText} from './progress'
 import FileDiff from './FileDiff.vue'
+import Members from './Members.vue'
 import TaskCenter from './TaskCenter.vue'
 import {useTaskEvents} from './useTaskEvents'
 const route=useRoute(), router=useRouter()
@@ -24,6 +25,10 @@ const {entries,connect,close,reconnecting}=useTaskEvents()
 // 将请求失败显示在当前页面，保留表单输入。
 const fail=(e:unknown)=>error.value=e instanceof Error?e.message:'连接失败'
 api<Options>('/options').then(o=>options.value=o).catch(fail)
+/** 注销后销毁当前视图。 */
+async function logout(){
+  try{await api('/logout',{});window.dispatchEvent(new Event('signed-out'))}catch(e){fail(e)}
+}
 let last='', requestId=''
 /** 重试相同输入时复用请求号，提交成功后才清除。 */
 async function submit(){
@@ -90,13 +95,14 @@ async function review(decision:string){
 <template>
 <header><nav><RouterLink to="/" class="brand"><b>⌘</b> DevFlow <i>AI</i></RouterLink>
 <form @submit.prevent="router.push('/'+lookup)"><input aria-label="任务号" required pattern="[0-9]+" placeholder="输入任务号" v-model="lookup"><button class="light">打开</button></form>
-<span class="identity">●　{{ options?.user||'local' }}</span></nav></header>
+<span class="identity">●　{{ options?.user }}</span><button class="light" @click="logout">退出</button></nav></header>
 <main>
-<div class="top"><div><small>WORKSPACE　/　代码任务</small><h1>{{route.name==='center'?'任务中心':route.params.id?'任务 #'+route.params.id:'新建代码任务'}}</h1></div>
-<div class="links"><RouterLink v-if="route.name!=='center'" to="/tasks">任务中心</RouterLink>
-<RouterLink v-if="route.params.id || route.name==='center'" to="/">＋ 新建任务</RouterLink></div></div>
+<div class="top"><div><small>WORKSPACE　/　代码任务</small><h1>{{route.name==='admin'?'团队管理':route.name==='center'?'任务中心':route.params.id?'任务 #'+route.params.id:'新建代码任务'}}</h1></div>
+<div class="links"><RouterLink v-if="options?.admin" to="/admin">团队管理</RouterLink><RouterLink v-if="route.name!=='center'" to="/tasks">任务中心</RouterLink>
+<RouterLink v-if="route.name==='admin' || route.params.id || route.name==='center'" to="/">＋ 新建任务</RouterLink></div></div>
 <p v-if="error" role="alert">{{ error }}</p>
-<TaskCenter v-if="route.name==='center'"/>
+<template v-if="route.name==='admin'"><Members v-if="options?.admin"/></template>
+<TaskCenter v-else-if="route.name==='center' && options" :admin="options.admin"/>
 <div v-else-if="!route.params.id && options && repo" class="grid">
 <form class="panel" @submit.prevent="submit">
 <h2>修改范围</h2>
@@ -122,6 +128,7 @@ async function review(decision:string){
 <button v-if="task.actions.includes('cancel')" :disabled="busy" @click="cancelTask(task.id)">取消任务</button>
 <h2>{{task.input.title}}</h2><p>{{task.input.description}}</p><p>{{task.input.acceptanceCriteria}}</p>
 <code>{{task.source}} · {{task.input.repoId}} / {{task.input.branch}} / {{task.input.scope==='directory'?'项目目录':task.input.file}}<br>{{task.sha}}</code>
+<p v-if="task.reviewer">验收人 {{task.reviewer}} · {{new Date(task.reviewedAt).toLocaleString()}}</p>
 <p v-if="task.comment">验收意见　{{task.comment}}</p></section>
 <section class="panel"><h2>执行记录 {{reconnecting?'· 正在重连':''}}</h2>
 <div v-for="e in entries" :key="e.seq" class="entry"><time>{{new Date(e.at).toLocaleTimeString()}}</time>{{progressText(e)}}</div></section>

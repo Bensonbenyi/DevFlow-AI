@@ -33,8 +33,7 @@ class PublicGitIT {
         try{
             for(int n=0;n<100&&!runner.ready;n++) Thread.sleep(100);
             String base="http://127.0.0.1:"+port;
-            var web=WebTestClient.bindToServer().baseUrl(base).defaultHeader("Origin",base)
-                .responseTimeout(Duration.ofSeconds(45)).build();
+            var web=LoginSession.admin(base).client();
             var input=new Command(UUID.randomUUID().toString(),"cloud","master","README",
                 "add comma","Hello, World!","builtin");
             var response=web.post().uri("/api/v1/tasks").bodyValue(input).exchange()

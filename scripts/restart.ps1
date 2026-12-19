@@ -20,8 +20,8 @@ foreach($i in 1..30){
   Start-Sleep -Seconds 1
   if($proc.HasExited){throw 'Startup failed. Check .local/app.log and .local/app.err'}
   try{
-    $options=Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/options' -TimeoutSec 2
-    if($options.v -eq 1){Write-Output "http://127.0.0.1:8080/  GLM configured = $($options.configured)";return}
+    $options=Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/csrf' -TimeoutSec 2
+    if($options.token){Write-Output "http://127.0.0.1:8080/  Login required";return}
   }catch{}
 }
 throw 'App is not responding. Check .local/app.log'

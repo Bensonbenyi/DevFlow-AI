@@ -24,15 +24,15 @@ class Api {
     /** 仅暴露允许用户选择和查看的配置。 */
     @GetMapping("/options")
     Mono<Map<String,Object>> options(){
-        return Mono.just(Map.of("v",1,"user","local","repositories",repos.sources.keySet(),
+        return AccessPolicy.current().map(a->Map.of("v",1,"user",a.username(),"admin",a.admin(),"repositories",repos.sources.keySet(),
             "agent","builtin","model",GlmClient.MODEL,"thinking",true,"configured",model.ready()));
     }
 
     record View(String id,String creator,String source,String sha,Command input,String status,String phase,
-                long version,long seq,Instant createdAt,String reason,String reviewer,String comment,List<String> actions){
+                long version,long seq,Instant createdAt,String reason,String reviewer,Instant reviewedAt,String comment,List<String> actions){
         /** 把长整型任务号转换为字符串并计算允许的操作。 */
-        View(Job j){this(""+j.id(),"local",j.source(),j.sha(),j.input(),j.status(),j.phase(),j.version(),j.seq(),
-            j.createdAt(),j.reason(),j.reviewer(),j.comment(),switch(j.status()){
+        View(Job j){this(""+j.id(),j.creator(),j.source(),j.sha(),j.input(),j.status(),j.phase(),j.version(),j.seq(),
+            j.createdAt(),j.reason(),j.reviewer(),j.reviewedAt(),j.comment(),switch(j.status()){
                 case "QUEUED","RUNNING" -> List.of("cancel");
                 case "PENDING_REVIEW" -> List.of("download","review");
                 case "ACCEPTED","REJECTED" -> List.of("download");
@@ -41,32 +41,40 @@ class Api {
     }
     /** 按页读取任务中心及全局名额。 */
     @GetMapping("/tasks")
-    Mono<Store.Page> list(@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="10") int size){
-        return store.list(page,size);
+    Mono<Store.Page> list(@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="10") int size,
+            @RequestParam(defaultValue="all") String view,@RequestParam(defaultValue="") String status,
+            @RequestParam(defaultValue="") String agent){
+        return AccessPolicy.current().flatMap(a->store.list(page,size,a,view,status,agent));
     }
     /** 优先重放已有请求，首次提交才解析分支并入队。 */
     @PostMapping("/tasks")
     Mono<ResponseEntity<View>> create(@RequestBody Command input){
         Command c=input.validate();
-        return store.replay(c).switchIfEmpty(Mono.defer(()->{
+        return AccessPolicy.current().flatMap(a->store.replay(c,a.id()).switchIfEmpty(Mono.defer(()->{
             Repo repo=repos.allowed(c);
             if(!runner.ready) return Mono.error(new Failure(503,"RECOVERING"));
             if(!model.ready()) return Mono.error(new Failure(503,"KEY_REQUIRED"));
-            return repos.resolve(c).flatMap(sha->store.create(c,repo.source(),sha));
-        })).map(result->ResponseEntity.status(result.fresh()?201:200).body(new View(result.job())));
+            return repos.resolve(c).flatMap(sha->store.create(c,repo.source(),sha,a.id()));
+        }))).map(result->ResponseEntity.status(result.fresh()?201:200).body(new View(result.job())));
     }
-    /** 按本机身份查询任务快照。 */
+    /** 按会话身份查询任务快照。 */
     @GetMapping("/tasks/{id}")
-    Mono<View> detail(@PathVariable long id){return store.get(id).map(View::new);}
+    Mono<View> detail(@PathVariable long id){return AccessPolicy.authorized(store,id).map(View::new);}
 
     /** 取消请求提交后由执行器独立完成清理。 */
     @PostMapping("/tasks/{id}/cancel")
-    Mono<View> cancel(@PathVariable long id){return store.cancel(id).map(View::new);}
+    Mono<View> cancel(@PathVariable long id){return AccessPolicy.authorized(store,id).flatMap(j->store.cancel(id)).map(View::new);}
+
+    /** 授权完成后才开始回放，停用账号主动结束已打开的连接。 */
+    @GetMapping(value="/tasks/{id}/events",produces=MediaType.TEXT_EVENT_STREAM_VALUE)
+    Flux<ServerSentEvent<Event>> stream(@PathVariable long id,org.springframework.web.server.WebSession session,
+            @RequestHeader(value="Last-Event-ID",defaultValue="0") long cursor){
+        return AccessPolicy.authorized(store,id).then(AccessPolicy.current())
+            .flatMapMany(a->events(id,cursor).takeUntilOther(AccessPolicy.revoked(store,session,a)));
+    }
 
     /** 按游标分批发送已提交事件，空闲发送心跳，读到终态后关闭。 */
-    @GetMapping(value="/tasks/{id}/events",produces=MediaType.TEXT_EVENT_STREAM_VALUE)
-    Flux<ServerSentEvent<Event>> events(@PathVariable long id,
-            @RequestHeader(value="Last-Event-ID",defaultValue="0") long cursor){
+    Flux<ServerSentEvent<Event>> events(long id,long cursor){
         Failure.require(cursor>=0,"INVALID_CURSOR");
         return store.get(id).flatMapMany(initial->{
             AtomicLong position=new AtomicLong(cursor),last=new AtomicLong(System.nanoTime());
@@ -96,12 +104,12 @@ class Api {
     }
     /** 新客户端同时获取文件统计与补丁，保留原有纯文本下载契约。 */
     @GetMapping(value="/tasks/{id}/diff",params="format=json")
-    Mono<Map<String,Object>> preview(@PathVariable long id){return store.preview(id);}
+    Mono<Map<String,Object>> preview(@PathVariable long id){return AccessPolicy.authorized(store,id).flatMap(j->store.preview(id));}
 
     /** 以文本预览补丁或返回下载附件。 */
     @GetMapping("/tasks/{id}/diff")
     Mono<ResponseEntity<String>> diff(@PathVariable long id,@RequestParam(defaultValue="false") boolean download){
-        return store.diff(id).map(patch->{
+        return AccessPolicy.authorized(store,id).flatMap(j->store.diff(id)).map(patch->{
             var response=ResponseEntity.ok().contentType(MediaType.parseMediaType("text/plain;charset=UTF-8"));
             if(download) response.header("Content-Disposition","attachment; filename=task-"+id+".patch");
             return response.body(patch);
@@ -111,7 +119,8 @@ class Api {
     /** 提交一次性验收决定。 */
     @PostMapping("/tasks/{id}/review")
     Mono<View> review(@PathVariable long id,@RequestBody Review r){
-        return store.review(id,r.decision(),r.comment()).map(View::new);
+        return AccessPolicy.authorized(store,id).then(AccessPolicy.current())
+            .flatMap(a->store.review(id,r.decision(),r.comment(),a.username())).map(View::new);
     }
     /** 把内部异常转换成不含敏感细节的错误响应。 */
     @ExceptionHandler(Exception.class)

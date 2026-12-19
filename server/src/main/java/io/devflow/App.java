@@ -12,7 +12,7 @@ import org.springframework.http.HttpMethod;
 import java.util.*;
 import java.util.regex.Pattern;
 
-@SpringBootApplication
+@SpringBootApplication(exclude=org.springframework.boot.security.autoconfigure.ReactiveUserDetailsServiceAutoConfiguration.class)
 @EnableScheduling
 public class App {
     /** 启动 Netty 应用与后台任务调度器。 */
@@ -29,7 +29,7 @@ public class App {
             var req = exchange.getRequest();
             var host = req.getHeaders().getFirst("Host");
             if (host == null || !host.matches("(localhost|127[.]0[.]0[.]1)(:[0-9]+)?") ||
-                (req.getMethod()==HttpMethod.POST && !("http://"+host).equals(req.getHeaders().getOrigin()))) {
+                ((req.getMethod()==HttpMethod.POST || req.getMethod()==HttpMethod.PATCH) && !("http://"+host).equals(req.getHeaders().getOrigin()))) {
                 var response=exchange.getResponse();
                 response.setRawStatusCode(403);
                 response.getHeaders().setContentType(org.springframework.http.MediaType.APPLICATION_JSON);
@@ -99,7 +99,13 @@ record Command(String requestId,String repoId,String branch,String file,String d
     }
 }
 record Job(long id,int attempt,Command input,String source,String sha,String status,String phase,
-           long version,long seq,java.time.Instant createdAt,java.time.Instant startedAt,String reason,String reviewer,String comment) {
+           long version,long seq,java.time.Instant createdAt,java.time.Instant startedAt,String reason,String reviewer,String comment,
+           String creator,java.time.Instant reviewedAt) {
+    /** 兼容旧任务快照和测试中的简化构造。 */
+    Job(long id,int attempt,Command input,String source,String sha,String status,String phase,long version,long seq,
+        java.time.Instant createdAt,java.time.Instant startedAt,String reason,String reviewer,String comment){
+        this(id,attempt,input,source,sha,status,phase,version,seq,createdAt,startedAt,reason,reviewer,comment,"local",null);
+    }
     /** STOPPING 尚未清理完工作区，只有明确完成结算才能结束事件流或等待。 */
     boolean settled(){
         return switch(status){

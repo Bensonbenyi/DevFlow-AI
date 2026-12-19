@@ -28,11 +28,11 @@ class Store {
             r.get("sha",String.class),r.get("status",String.class),r.get("phase",String.class),r.get("version",Long.class),
             r.get("seq",Long.class),r.get("created_at",OffsetDateTime.class).toInstant(),
             time(r,"started_at"),r.get("reason",String.class),
-            r.get("reviewer",String.class),r.get("comment",String.class));
+            r.get("reviewer",String.class),r.get("comment",String.class),r.get("creator_id",String.class),time(r,"reviewed_at"));
     }
-    /** 查询本机身份可见的任务。 */
+    /** 调度和授权共用按编号查询，HTTP 入口另行检查归属。 */
     Mono<Job> get(long id){
-        return db.sql("select * from tasks where creator_id='local' and id=:id").bind("id",id)
+        return db.sql("select * from tasks where id=:id").bind("id",id)
             .map(Store::map).one().switchIfEmpty(Mono.error(new Failure(404,"NOT_FOUND")));
     }
     /** 只读取当前占用名额的任务。 */
@@ -40,23 +40,27 @@ class Store {
         return db.sql("select * from tasks where id=(select task_id from execution_slots where id=1)").map(Store::map).one();
     }
     /** 相同请求号仅允许重放规范化后相同的输入。 */
-    Mono<Created> replay(Command c){
-        return db.sql("select * from tasks where creator_id='local' and request_id=:req").bind("req",c.requestId())
+    Mono<Created> replay(Command c){return replay(c,"local");}
+    /** 请求号只在同一创建人内唯一。 */
+    Mono<Created> replay(Command c,String actor){
+        return db.sql("select * from tasks where creator_id=:actor and request_id=:req").bind("actor",actor).bind("req",c.requestId())
             .map(Store::map).one().map(j->{
                 if(!j.input().equals(c)) throw new Failure(409,"REQUEST_CONFLICT");
                 return new Created(j,false);
             });
     }
     /** 串行提交入队记录并复查请求号，避免较早的入队时间晚于后续任务提交。 */
-    Mono<Created> create(Command c,String source,String sha){
+    Mono<Created> create(Command c,String source,String sha){return create(c,source,sha,"local");}
+    /** 归属只来自已认证主体。 */
+    Mono<Created> create(Command c,String source,String sha,String actor){
         var insert=db.sql("""
-            insert into tasks(request_id,repo_id,branch,file,description,acceptance_criteria,source,sha,title,scope)
-            values(:req,:repo,:branch,nullif(:file,''),:description,:criteria,:source,:sha,:title,:scope) returning *
-            """).bind("req",c.requestId()).bind("repo",c.repoId()).bind("branch",c.branch()).bind("scope",c.scope()).bind("file",c.directory()?"":c.file())
+            insert into tasks(creator_id,request_id,repo_id,branch,file,description,acceptance_criteria,source,sha,title,scope)
+            values(:actor,:req,:repo,:branch,nullif(:file,''),:description,:criteria,:source,:sha,:title,:scope) returning *
+            """).bind("actor",actor).bind("req",c.requestId()).bind("repo",c.repoId()).bind("branch",c.branch()).bind("scope",c.scope()).bind("file",c.directory()?"":c.file())
             .bind("description",c.description()).bind("criteria",c.acceptanceCriteria()).bind("source",source).bind("sha",sha)
             .bind("title",c.title()).map(Store::map).one()
             .flatMap(j->event(j,"status","QUEUED").then(get(j.id())).map(job->new Created(job,true)));
-        Mono<Created> result=lockSlot().flatMap(free->replay(c).switchIfEmpty(insert));
+        Mono<Created> result=lockSlot().flatMap(free->replay(c,actor).switchIfEmpty(insert));
         // Mono 重载通过 singleOrEmpty 等待事务完成，提交失败时不会向 API 发出创建结果。
         return tx.transactional(result);
     }
@@ -80,32 +84,45 @@ class Store {
         return tx.transactional(result);
     }
 
-    record Summary(String id,String title,String status,Long position,Instant queuedAt,Instant startedAt,Instant finishedAt){}
+    record Summary(String id,String title,String creator,String agent,boolean accessible,String status,Long position,Instant queuedAt,Instant startedAt,Instant finishedAt){}
     record Page(int capacity,int running,long queued,long total,List<Summary> items){}
     /** 转换允许为空的数据库时间戳。 */
     static Instant time(Readable row,String name){
         OffsetDateTime value=row.get(name,OffsetDateTime.class);
         return value==null?null:value.toInstant();
     }
-    /** 名额全局共享，排队统计与历史列表均限本机身份，排名不受分页影响。 */
-    Mono<Page> list(int page,int size){
+    /** 内部回归查询全局历史，排位不受分页影响。 */
+    Mono<Page> list(int page,int size){return list(page,size,new Actor("local","local",true,0),"all","","");}
+    /** 先计算全队排位，再按当前账号筛选；团队列表不返回标题或代码。 */
+    Mono<Page> list(int page,int size,Actor actor,String view,String status,String agent){
+        Failure.require(Set.of("all","mine","team","review").contains(view),"INVALID_VIEW");
         Failure.require(page>=1 && size>=1 && size<=100,"INVALID_PAGE");
         return db.sql("""
             with queue as (
               select id,row_number() over(order by queued_at,id) as position
-              from tasks where creator_id='local' and status='QUEUED'
+              from tasks where status='QUEUED'
+            ), visible as (
+              select t.id,case when :view='team' then null else title end as title,
+                coalesce(u.username,t.creator_id) as creator,t.agent,t.status,t.queued_at,t.started_at,t.finished_at,
+                (:admin or t.creator_id=:actor) as accessible
+              from tasks t left join users u on u.id=t.creator_id
+              where (case when :view='team' then t.status in ('QUEUED','RUNNING','STOPPING') and (t.creator_id<>'local' or :admin)
+                          when :view='mine' then t.creator_id=:actor
+                          else :admin or t.creator_id=:actor end)
+                and (:view<>'review' or t.status='PENDING_REVIEW')
+                and (:status='' or t.status=:status) and (:agent='' or t.agent=:agent)
             ), stats as (
               select (task_id is not null)::int as running,(select count(*) from queue) as queued,
-                     (select count(*) from tasks where creator_id='local') as total from execution_slots where id=1
+                     (select count(*) from visible) as total from execution_slots where id=1
             ), history as (
-              select id,title,status,queued_at,started_at,finished_at from tasks
-              where creator_id='local' order by id desc limit :size offset :skip
+              select * from visible order by case when :view='team' then queued_at end,case when :view='team' then id end,id desc limit :size offset :skip
             )
-            select * from stats left join history on true left join queue using(id) order by id desc
-            """).bind("size",size).bind("skip",(long)(page-1)*size).map(r->{
+            select * from stats left join history on true left join queue using(id) order by case when :view='team' then queued_at end,case when :view='team' then id end,id desc
+            """).bind("actor",actor.id()).bind("admin",actor.admin()).bind("view",view)
+            .bind("status",status).bind("agent",agent).bind("size",size).bind("skip",(long)(page-1)*size).map(r->{
                 Long id=r.get("id",Long.class);
                 var items=id==null?List.<Summary>of():List.of(new Summary(id.toString(),r.get("title",String.class),
-                    r.get("status",String.class),r.get("position",Long.class),time(r,"queued_at"),time(r,"started_at"),time(r,"finished_at")));
+                    r.get("creator",String.class),r.get("agent",String.class),r.get("accessible",Boolean.class),r.get("status",String.class),r.get("position",Long.class),time(r,"queued_at"),time(r,"started_at"),time(r,"finished_at")));
                 return new Page(1,r.get("running",Integer.class),r.get("queued",Long.class),r.get("total",Long.class),items);
             }).all().collectList().map(rows->{
                 Page head=rows.getFirst();
@@ -122,7 +139,7 @@ class Store {
     /** 凭据只留在控制面，先处理较长的值以避免重叠部分暴露。 */
     @org.springframework.beans.factory.annotation.Autowired
     void configure(org.springframework.core.env.Environment env){
-        credentials=List.of("ZHIPU_API_KEY","DB_PASSWORD","DB_MIG","DB_ADMIN").stream()
+        credentials=List.of("DEVFLOW_ADMIN_PASSWORD","ZHIPU_API_KEY","DB_PASSWORD","DB_MIG","DB_ADMIN").stream()
             .map(env::getProperty).filter(v->v!=null&&!v.isBlank()).map(String::strip)
             .sorted(Comparator.comparingInt(String::length).reversed()).toList();
     }
@@ -208,7 +225,7 @@ class Store {
     }
     /** 预览读取已落库的文件统计，旧任务按补丁即时计算。 */
     Mono<Map<String,Object>> preview(long id){
-        return db.sql("select patch,file_stats::text as stats from task_artifacts join tasks on id=task_id where id=:id and creator_id='local'")
+        return db.sql("select patch,file_stats::text as stats from task_artifacts join tasks on id=task_id where id=:id")
             .bind("id",id).map(r->{
                 String patch=r.get("patch",String.class),stats=r.get("stats",String.class);
                 return Map.<String,Object>of("patch",patch,"files",stats==null?PatchStats.parse(patch):Worker.JSON.readTree(stats));
@@ -277,21 +294,23 @@ class Store {
                 .then(db.sql("update execution_slots set task_id=null,attempt=null where task_id=:id and attempt=:a")
                     .bind("id",j.id()).bind("a",j.attempt()).fetch().rowsUpdated().map(Store::one))).then().as(tx::transactional);
     }
-    /** 仅为归属当前身份的任务返回已发布补丁。 */
+    /** 读取已经发布的补丁，HTTP 接口须先验证归属。 */
     Mono<String> diff(long id){
-        return db.sql("select patch from task_artifacts join tasks on id=task_id where id=:id and creator_id='local'")
+        return db.sql("select patch from task_artifacts join tasks on id=task_id where id=:id")
             .bind("id",id).map(r->r.get("patch",String.class)).one().switchIfEmpty(Mono.error(new Failure(404,"NO_PATCH")));
     }
     /** 校验意见并通过条件更新防止重复或并发验收。 */
-    Mono<Job> review(long id,String decision,String comment){
+    Mono<Job> review(long id,String decision,String comment){return review(id,decision,comment,"local");}
+    /** 记录真实验收人。 */
+    Mono<Job> review(long id,String decision,String comment,String reviewer){
         String note=comment==null?"":comment.strip();
         Failure.require(("ACCEPT".equals(decision)||("REJECT".equals(decision)&&!note.isBlank()))&&note.length()<=1000,"INVALID_REVIEW");
         Command.safe(note);
         String status=decision.equals("ACCEPT")?"ACCEPTED":"REJECTED";
         return get(id).flatMap(j->db.sql("""
-            update tasks set status=:s,reviewer='local',comment=:note,reviewed_at=now()
-            where id=:id and creator_id='local' and status='PENDING_REVIEW' and version=:v returning *
-            """).bind("s",status).bind("id",id).bind("note",note).bind("v",j.version()).map(Store::map).one()
+            update tasks set status=:s,reviewer=:reviewer,comment=:note,reviewed_at=now()
+            where id=:id and status='PENDING_REVIEW' and version=:v returning *
+            """).bind("reviewer",reviewer).bind("s",status).bind("id",id).bind("note",note).bind("v",j.version()).map(Store::map).one()
             .switchIfEmpty(Mono.error(new Failure(409,"STATE_CONFLICT")))
             .flatMap(done->event(done,"status",status).then(get(id)))).as(tx::transactional);
     }

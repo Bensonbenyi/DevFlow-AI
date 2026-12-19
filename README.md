@@ -1,4 +1,4 @@
-# DevFlow AI · I05 事件可靠性与断线恢复
+# DevFlow AI · I07 账号与任务权限
 
 在本机选择受信 Git 分支和授权范围，使用内置 Agent 生成统一补丁。任务、事件和验收意见存入 PostgreSQL。应用不会推送、合并或运行仓库中的程序。
 
@@ -6,7 +6,7 @@
 
 1. 打开根目录 `.env`，把自己的密钥填到 `ZHIPU_API_KEY=` 的等号后面。不要加引号或空格，不要将密钥发到聊天或写入示例文件。系统进程环境中已有同名变量时，非空文件值优先。留空仍可查看工作台和历史，提交按钮停用。
 2. 确认 Docker Desktop 使用 Linux 容器并已启动，首次使用或从旧版升级请先按下节运行 setup 和 verify。之后在项目根目录 PowerShell 中执行 `.\scripts\restart.ps1`。它只会重启本脚本管理的本项目实例。请避开执行中的任务，重启会把遗留任务记为中断。
-3. 访问 [本机工作台](http://127.0.0.1:8080/)，使用默认的 `greeting-demo / main / Greeting.java` 和预填要求。**提交会把文件和任务要求发送给智谱，可能产生费用。** 只选择已授权的内容。
+3. 访问 [本机工作台](http://127.0.0.1:8080/)，用管理员 admin 登录。首次部署的随机口令在本机 `.local/admin.env` 等号后，勿提交或分享。进入「团队管理」创建成员，在独立浏览器会话中登录成员账号。使用默认的 `greeting-demo / main / Greeting.java` 和预填要求。**提交会把文件和任务要求发送给智谱，可能产生费用。** 只选择已授权的内容。
 4. [任务中心](http://127.0.0.1:8080/#/tasks) 每 5 秒更新执行名额和排队位置。新建任务请填写 1～80 字标题。系统按入队时间和任务号依次执行，排队不计入 5 分钟时限，待验收即释放名额。重启后排队任务继续领取。保存任务号。关闭页面后可以在右上角重新打开，也可用形如 `/#/13` 的链接。下载补丁，按下文验证后再通过或驳回。驳回需要填写原因。重新提交会开启全新会话。
 
 断线后浏览器按上次收到的事件序号自动补发，整页刷新从头回放。每个任务保留前 2 MiB 脱敏日志，截断后仍显示阶段和结果。待验收时每 5 秒同步一次详情。
@@ -21,13 +21,13 @@
 .\scripts\restart.ps1
 ```
 
-- setup 首次创建 `.env`、随机本机数据库密码文件 `.local/db.env` 和独立示例仓库，初始化 PostgreSQL 17.12。Compose 端口仅映射到 127.0.0.1 的 55437。Flyway 用 flow_migrate 分别迁移 devflow 和 devflow_test，程序只用 flow_app。再次执行不会重建数据。已有卷必须保留配套的 db.env。升级已有 V1～V4 数据库时，先确认无任务执行，执行 setup 迁移到 V5，再启动新版 JAR。
+- setup 首次创建 `.env`、随机本机数据库密码文件 `.local/db.env` 和独立示例仓库，初始化 PostgreSQL 17.12。Compose 端口仅映射到 127.0.0.1 的 55437。Flyway 用 flow_migrate 分别迁移 devflow 和 devflow_test，程序只用 flow_app。再次执行不会重建数据。已有卷必须保留配套的 db.env。升级已有 V1～V6 数据库时，先确认无任务执行，执行 setup 迁移到 V7，再启动新版 JAR。
 - verify 执行 `npm ci`、`npm run typecheck`、`npm test`、`npm run build`，再执行 Maven clean verify 和依赖树比对。常规集成测试在 devflow_test 写入合成任务，使用本地裸仓库和模拟模型。不要让其他测试实例同时占用该库。
 - 可选 Chrome 验收需要已安装的 Chrome。运行 `npm.cmd install --prefix .local/i05 playwright-core@1.66.1 --no-save`，再执行 `$env:I05_BROWSER="1"; .\scripts\verify.ps1`。浏览器通过本机测试代理断网 10 秒，校验原生重连、刷新、验收同步和纯文本日志。完成后使用 `Remove-Item Env:I05_BROWSER` 关闭此选项。
-- 默认回归包含迁移验收，也可在 setup 后单独运行 `.\scripts\verify-migration.ps1`。脚本为每次运行新建两个随机后缀的临时库，一个从空库安装，另一个先迁移到 V2 并写入已验收的远端任务、事件和补丁，再升级到最新版。MigrationIT 重启服务并重放旧请求，脚本比对历史数据后清理临时库。使用真实 I01 副本的[手工步骤](docs/iterations.md#i02-results)仍可单独运行。
+- 默认回归包含迁移验收，也可在 setup 后单独运行 `.\scripts\verify-migration.ps1`。脚本为每次运行新建两个随机后缀的临时库，一个从空库安装，另一个先迁移到 V2 并写入已验收的远端任务、事件和补丁，再升级到最新版。MigrationIT 重启服务并验证管理员旧链接与同名成员隔离，脚本比对历史数据后清理临时库。使用真实 I01 副本的[手工步骤](docs/iterations.md#i02-results)仍可单独运行。
 - 需要前台调试时可单独使用 `.\scripts\start.ps1`，用 Ctrl+C 停止。只允许一个服务实例连接同一业务库。开发时另起 `cd web; npm.cmd run dev`，通过 Vite 代理访问后端。发布包已包含静态页面，无需 Node 服务。
 - 单机预算按 2 核、4 GB、40 GB SSD 设计。脚本启用 2 个 JVM 可见 CPU、128–512 MiB 堆，R2DBC 连接数 1–4，PostgreSQL 限额 512 MiB、共享缓冲 128 MB。构建与演示分开。不要对公网开放，仅允许回环同源访问。
-- 私有数据目录 `.local` 包含 Git 缓存、应用运行副本、日志和示例库，勿提交。备份时同时保留数据库与缓存，避免固定提交丢失。当前单用户身份为 local。
+- 私有数据目录 `.local` 包含 Git 缓存、应用运行副本、日志和示例库，勿提交。备份时同时保留数据库与缓存，避免固定提交丢失。升级前 local 任务仅管理员可见。停用再启用后需重新登录，旧会话不会恢复。
 
 ### 单任务执行镜像
 
@@ -49,7 +49,7 @@
 
 ### 队列接口
 
-`GET /api/v1/tasks?page=1&size=10` 返回总容量 capacity、占用数 running、排队数 queued、总数 total 和按任务号倒序的 items。页码从 1 开始，每页 1～100 项。名额全局共享。排队数、历史总数和列表均按本机身份 local 统计，position 只对排队任务有值，跨页计算。
+`GET /api/v1/tasks?page=1&size=10` 返回总容量 capacity、占用数 running、排队数 queued、总数 total 和按任务号倒序的 items。页码从 1 开始，每页 1～100 项。名额全局共享。排队数为全局统计。view=mine、team、review 和 all 分别查看自己的任务、团队活动摘要、可验收任务和有权访问的历史。status、agent 可选，position 只对排队任务有值，跨页计算。
 
 `POST /api/v1/tasks` 新增 title，旧请求省略时从说明取前 80 字。新建返回 201 和 QUEUED，重放相同请求返回 200 和原任务，复用请求号提交不同内容返回 409。详情、事件流、下载和验收沿用原路径。
 

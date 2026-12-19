@@ -100,8 +100,7 @@ class CloudIsolationIT {
     @Test void advance(@LocalServerPort int port,@Autowired Cloud config,@Autowired Store store,
             @Autowired Repositories repos)throws Exception{
         String base="http://127.0.0.1:"+port;
-        var web=WebTestClient.bindToServer().baseUrl(base).defaultHeader("Origin",base)
-            .responseTimeout(Duration.ofSeconds(45)).build();
+        var web=LoginSession.admin(base).client();
         String head=A;
         Path local=java.nio.file.Files.createDirectories(repos.root.resolve("greeting-demo"));
         try{

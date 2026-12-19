@@ -33,6 +33,9 @@ try{
   const page=await browser.newPage()
   const base='http://127.0.0.1:'+proxy.address().port
   await page.goto(base+'/#/'+id)
+  await page.getByLabel('用户名',{exact:true}).fill('admin')
+  await page.getByLabel('密码',{exact:true}).fill(process.env.DEVFLOW_ADMIN_PASSWORD)
+  await page.getByRole('button',{name:'登录',exact:true}).click()
   const entries=page.locator('.entry')
   if(mode==='logs'){
     await page.locator('.entry').filter({hasText:'执行失败'}).first().waitFor()
@@ -61,7 +64,7 @@ try{
     // 等待 Java 端完成待验收历史的比对，避免验收事件与回放断言竞争。
     await new Promise(resolve=>process.stdin.once('data',resolve))
     process.stdin.pause()
-    const response=await page.request.post(base+path+'/review',{headers:{Origin:base},data:{decision:'ACCEPT',comment:''}})
+    const response=await page.request.post(base+path+'/review',{headers:{Origin:base,'X-CSRF-TOKEN':(await (await page.request.get(base+'/api/v1/csrf')).json()).token},data:{decision:'ACCEPT',comment:''}})
     assert.ok(response.ok())
     await page.locator('strong').filter({hasText:'已通过'}).waitFor({timeout:8000})
     assert.deepEqual(cursors,['0','10','0'])

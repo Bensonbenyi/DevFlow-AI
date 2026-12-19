@@ -204,7 +204,7 @@ class FlowIT {
             assertTrue(store.replay(rejected).blockOptional().isEmpty());
         }finally{fakes.pause=false;}
     }
-    /** 临时插入其他身份的队首，确认它不会改变本机列表的条数和排位。 */
+    /** 跨账号共享全局排位和容量。 */
     @Test void localQueueScope(){
         long before=store.list(1,1).block().total();
         String sha="a".repeat(40);
@@ -216,9 +216,9 @@ class FlowIT {
                 .then(store.create(command("visible").validate(),"LOCAL",sha))
                 .then(store.list(1,10));
         }).single().block(Duration.ofSeconds(5));
-        assertEquals(before+1,page.total());
-        assertEquals(1,page.queued());
-        assertEquals(1,page.items().getFirst().position());
+        assertEquals(before+2,page.total());
+        assertEquals(2,page.queued());
+        assertEquals(2,page.items().getFirst().position());
         assertEquals(before,store.list(1,1).block().total());
     }
     /** 首次 Docker 回收失败时，真实数据库名额保持占用，确认无残留后才能释放。 */
@@ -252,7 +252,7 @@ class FlowIT {
     /** 由测试夹具制造四种 Git 状态，从网页预览与下载接口核对同一份补丁。 */
     @Test void completeTree(@org.junit.jupiter.api.io.TempDir Path root)throws Exception{
         String origin="http://127.0.0.1:"+port;
-        web=WebTestClient.bindToServer().baseUrl(origin).defaultHeader("Origin",origin).build();
+        web=LoginSession.admin(origin).client();
         var baseline=Map.of("A","one\n","B","two\n","C","three\n",".gitignore","build/\n");
         Path copy=root.resolve("copy"),clean=root.resolve("clean");
         var tools=new FileTools(copy);
@@ -308,6 +308,53 @@ class FlowIT {
         return job;
     }
 
+    /** 通过管理接口开户，测试口令随机生成且不进入仓库。 */
+    LoginSession member(WebTestClient admin,String origin,String name,String password){
+        admin.post().uri("/api/v1/admin/users").bodyValue(new AccessPolicy.Credentials(name,password))
+            .exchange().expectStatus().isOk();
+        return LoginSession.login(origin,name,password);
+    }
+
+    /** 三个真实会话覆盖摘要脱敏、跨账号拒绝、撤销长连接与恢复后重新登录。 */
+    @Test void permissions()throws Exception{
+        String origin="http://127.0.0.1:"+port;
+        var admin=LoginSession.admin(origin).client();
+        String suffix=UUID.randomUUID().toString().substring(0,10),password=UUID.randomUUID().toString();
+        var a=member(admin,origin,"a"+suffix,password);
+        var b=member(admin,origin,"b"+suffix,password).client();
+        var anonymous=WebTestClient.bindToServer().baseUrl(origin).defaultHeader("Origin",origin).build();
+        anonymous.get().uri("/api/v1/tasks").exchange().expectStatus().isUnauthorized();
+        b.get().uri("/api/v1/admin/users").exchange().expectStatus().isForbidden();
+        var legacy=streamJob("legacy");
+        try{
+            b.get().uri("/api/v1/tasks/"+legacy.id()).exchange().expectStatus().isForbidden();
+            var job=store.create(command("private-title").validate(),"LOCAL","b".repeat(40),a.id()).block().job();
+            String url="/api/v1/tasks/"+job.id();
+            var queue=b.get().uri("/api/v1/tasks?view=team").exchange().expectStatus().isOk()
+                .expectBody(String.class).returnResult().getResponseBody();
+            assertFalse(queue.contains("private-title"));
+            assertTrue(queue.contains("a"+suffix));
+            for(String path:List.of("","/diff","/diff?format=json","/diff?download=true","/events"))
+                b.get().uri(url+path).exchange().expectStatus().isForbidden();
+            for(String path:List.of("/cancel","/review"))
+                b.post().uri(url+path).bodyValue(new Api.Review("ACCEPT","")).exchange().expectStatus().isForbidden();
+            anonymous.post().uri(url+"/cancel").cookie("SESSION",a.cookie()).exchange().expectStatus().isForbidden();
+            var stream=a.client().get().uri(url+"/events").exchange().expectStatus().isOk()
+                .returnResult(Event.class).getResponseBody().collectList().toFuture();
+            String user="/api/v1/admin/users/"+a.id();
+            admin.patch().uri(user).bodyValue(new AccessPolicy.Toggle(false)).exchange().expectStatus().isOk();
+            assertEquals(1,stream.get(3,java.util.concurrent.TimeUnit.SECONDS).size());
+            a.client().get().uri(url).exchange().expectStatus().isUnauthorized();
+            admin.post().uri(url+"/cancel").exchange().expectStatus().isOk();
+            admin.patch().uri(user).bodyValue(new AccessPolicy.Toggle(true)).exchange().expectStatus().isOk();
+            a.client().get().uri(url).exchange().expectStatus().isUnauthorized();
+            LoginSession.login(origin,"a"+suffix,password).client().get().uri(url).exchange().expectStatus().isOk();
+        }finally{
+            store.settle(legacy,null,"INTERRUPTED").block();
+            fakes.pause=false;
+        }
+    }
+
     /** 验证零次启动、停止占位、迟到成功和重启结算。 */
     @Test void cancelRace()throws Exception{
         Job running=streamJob("running");
@@ -333,10 +380,16 @@ class FlowIT {
         }finally{fakes.pause=false;}
     }
 
+    LoginSession subscriber;
+    /** 复用同一个登录会话，避免干扰断线重连时序。 */
+    synchronized LoginSession subscriber(){
+        if(subscriber==null)subscriber=LoginSession.admin("http://127.0.0.1:"+port);
+        return subscriber;
+    }
     /** 走真实 HTTP 流，逐条解码而不聚合整个响应。 */
     Flux<Event> stream(long id,long cursor){
         return org.springframework.web.reactive.function.client.WebClient.create("http://127.0.0.1:"+port)
-            .get().uri("/api/v1/tasks/"+id+"/events").header("Last-Event-ID",""+cursor)
+            .get().uri("/api/v1/tasks/"+id+"/events").cookie("SESSION",subscriber().cookie()).header("Last-Event-ID",""+cursor)
             .retrieve().bodyToFlux(Event.class);
     }
 
@@ -453,7 +506,7 @@ class FlowIT {
 
     /** 控制面独立拒绝三种不安全产物，详情不提供入口且无法下载。 */
     @Test void blockedDownloads()throws Exception{
-        var client=WebTestClient.bindToServer().baseUrl("http://127.0.0.1:"+port+"/api/v1/tasks").build();
+        var client=subscriber().client().mutate().baseUrl("http://127.0.0.1:"+port+"/api/v1/tasks").build();
         try{
             for(String patch:List.of("x".repeat(1048577),"a\0b","+fixtureI05Credential")){
                 var job=streamJob("blocked");
@@ -469,13 +522,13 @@ class FlowIT {
     @org.junit.jupiter.api.extension.ExtendWith(OutputCaptureExtension.class)
     @Test void lifecycle(CapturedOutput logs)throws Exception{
         String origin="http://127.0.0.1:"+port;
-        web=WebTestClient.bindToServer().baseUrl(origin).defaultHeader("Origin",origin).responseTimeout(Duration.ofSeconds(12)).build();
+        web=LoginSession.admin(origin).client();
         for(String query:List.of("page=0","size=0","size=101"))
             web.get().uri("/api/v1/tasks?"+query).exchange().expectStatus().isBadRequest().expectBody()
                 .jsonPath("$.code").isEqualTo("INVALID_PAGE")
                 .jsonPath("$.message").isEqualTo("页码从 1 开始，每页可显示 1 到 100 条任务");
         web.get().uri("/api/v1/options").exchange().expectStatus().isOk().expectBody()
-            .jsonPath("$.user").isEqualTo("local").jsonPath("$.v").isEqualTo(1).jsonPath("$.thinking").isEqualTo(true)
+            .jsonPath("$.user").isEqualTo("admin").jsonPath("$.v").isEqualTo(1).jsonPath("$.thinking").isEqualTo(true)
             .jsonPath("$.repositories[0].path").doesNotExist();
         Path repo=repos.root.resolve("greeting-demo");
         Files.createDirectories(repos.root);
@@ -537,7 +590,7 @@ class FlowIT {
             current.version(),current.seq(),current.createdAt(),current.startedAt(),null,null,null);
         StepVerifier.create(store.event(stale,"log","late")).expectErrorMessage("STATE_CONFLICT").verify();
         StepVerifier.create(store.settle(stale,"late",null)).expectErrorMessage("STATE_CONFLICT").verify();
-        var other=WebTestClient.bindToServer().baseUrl(origin).defaultHeader("Origin",origin).build();
+        var other=LoginSession.admin(origin).client();
         var next=command("second");
         long second=Long.parseLong(other.post().uri("/api/v1/tasks").bodyValue(new Command(next.requestId(),
             next.repoId(),next.branch(),next.file(),"second","4 checks","builtin","  第二项  ")).exchange()

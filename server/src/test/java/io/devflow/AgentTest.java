@@ -161,8 +161,12 @@ class AgentTest {
         ModelClient model=new FlowIT.Fakes().mockModel();
         var runner=new Runner(store,repos,new BuiltinAgentAdapter(model),org.mockito.Mockito.mock(WorkerRuntime.class));
         runner.ready=true;
+        var policy=new AccessPolicy(store);
+        var auth=policy.context(new Actor("test","tester",false,0)).getAuthentication();
         var client=org.springframework.test.web.reactive.server.WebTestClient
-            .bindToController(new Api(store,repos,runner,model)).build();
+            .bindToController(new Api(store,repos,runner,model))
+            .webFilter((exchange,chain)->chain.filter(exchange).contextWrite(
+                org.springframework.security.core.context.ReactiveSecurityContextHolder.withAuthentication(auth))).build();
         client.post().uri("/api/v1/tasks").bodyValue(command).exchange()
             .expectStatus().isEqualTo(503).expectBody().jsonPath("$.code").isEqualTo("UNAVAILABLE");
         assertFalse(Files.exists(repos.root));

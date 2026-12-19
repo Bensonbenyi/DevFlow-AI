@@ -220,3 +220,7 @@ Pop-Location
 ## I06 · 2026-12-19
 
 执行 scripts/setup.ps1、mvnw.cmd -B -ntp -f server/pom.xml clean verify -Dit.test=FlowIT、web 的 typecheck 和 test。19 单测、10 实库集成和 4 前端测试通过。替身模型等待时 #336 取消、#337 五秒超时，订阅各取消一次。重复取消队首保持零代次，延迟清理期间占位，迟到补丁未发布。恢复调用验证 INTERRUPTED。FIFO #326～328 交接 1014、1025 ms。详见本机 .local/i06b.log。历史 M01～M04 记录保留。真实模型、升级、完整构建和负载随 I09 复核，尚未验证指定 Linux 拓扑和强杀 Java 后的所有恢复场景。
+
+## I07 · 2026-12-19
+
+执行 setup、web typecheck/test/build、Maven clean verify -Dit.test=FlowIT、scripts/verify-migration.ps1。19 单测、11 项 FlowIT、4 项前端测试和独立 MigrationIT 通过。三会话验证匿名 401、跨成员详情/流/下载/写入拒绝、CSRF、队列标题隐藏、停用关流、旧会话失效和重新登录。升级夹具的同名 local 成员无法读取原记录，管理员旧链接和补丁可用，迁移前后比对通过。测试客户端登录后须保留刷新 CSRF 时轮换的 Cookie。历史请求号仍归原主体，管理员不会重放成自己的任务。记录见本机 .local/t7d.log、.local/m7.log。真实模型与多人负载留至候选版本。
