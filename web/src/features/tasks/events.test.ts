@@ -28,3 +28,9 @@ test('失败记录包含具体轮次、工具与中文原因',()=>{
   expect(summary).toContain('第 3 轮 · 替换文本 · 工具调用超出授权范围')
   expect(summary).not.toContain('tokens')
 })
+
+/** 普通日志即使恰好包含状态代码也应原样展示。 */
+test('保留日志中的标签、分隔符和状态字面量',()=>{
+  const message='<b>HTML</b> / RUNNING / FAILED'
+  expect(progressText({taskId:'1',seq:1,type:'log',message,at:''})).toBe(message)
+})

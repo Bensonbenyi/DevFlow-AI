@@ -22,6 +22,7 @@ export function describe(code:string){
 /** 优先展示结构化轮次和结果，历史状态消息按原有分隔符解析。 */
 export function progressText(event:Progress){
   const call=event.call
+  if(!call && event.type==='log')return event.message
   if(!call)return event.message.split(' / ').map(describe).join(' · ')
   const prefix='第 '+call.step+' 轮'
   if(call.outcome==='STARTED')return prefix+' · 开始调用模型'

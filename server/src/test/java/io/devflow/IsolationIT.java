@@ -165,7 +165,8 @@ class IsolationIT {
             assertTrue(reading.await(7,TimeUnit.SECONDS));
             assertTrue(ended.await(budget+5,TimeUnit.SECONDS));
             assertTrue(Duration.between(start,Instant.now()).toMillis()>=299900);
-            Flux.interval(Duration.ofMillis(100)).concatMap(n->Mono.fromCallable(()->
+            // Docker 查询偶尔超过 100 毫秒，只在上次查询完成后采样，避免定时信号积压。
+            Flux.interval(Duration.ofMillis(100)).onBackpressureDrop().concatMap(n->Mono.fromCallable(()->
                 docker("ps","-aq","--filter=name=^/"+session.name+"$")).subscribeOn(Repositories.IO))
                 .filter(String::isEmpty).next().block(Duration.ofSeconds(10));
             verify(store).stopping(job);

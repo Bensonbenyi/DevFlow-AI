@@ -11,9 +11,12 @@ export function useTaskEvents(){
   let source:EventSource|undefined
   /** 断开旧连接并清空当前任务的回放。 */
   function close(){ source?.close();source=undefined;reconnecting.value=false;entries.value=[] }
-  onUnmounted(close)
+  // 详情请求可能在组件卸载后才返回，届时也不能再新建连接。
+  let disposed=false
+  onUnmounted(()=>{disposed=true;close()})
   /** 订阅状态、阶段和日志，收到结束事件后停止重连。 */
   function connect(id:string,done:()=>void){
+    if(disposed)return
     close()
     const stream=source=new EventSource(base+'/tasks/'+id+'/events')
     stream.onerror=()=>{if(source===stream)reconnecting.value=true}
@@ -21,7 +24,13 @@ export function useTaskEvents(){
     for(const type of ['status','phase','log']) stream.addEventListener(type,e=>{
       if(stream===source)append(entries.value,id,JSON.parse((e as MessageEvent).data))
     })
-    stream.addEventListener('end',()=>{stream.close();if(source===stream)done()})
+    stream.addEventListener('end',()=>{
+      stream.close()
+      if(source!==stream)return
+      source=undefined
+      reconnecting.value=false
+      done()
+    })
   }
   return {entries,connect,close,reconnecting}
 }

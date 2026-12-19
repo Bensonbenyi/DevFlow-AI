@@ -116,8 +116,60 @@ class Store {
     Mono<Void> event(Job j,String type,String message){
         return event(j,type,message,null);
     }
-    /** 步骤、结果与日志共用一行，保证事件回放和统计一致。 */
+    private static final int LOG_LIMIT=2*1024*1024;
+    private List<String> credentials=List.of();
+
+    /** 凭据只留在控制面，先处理较长的值以避免重叠部分暴露。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    void configure(org.springframework.core.env.Environment env){
+        credentials=List.of("ZHIPU_API_KEY","DB_PASSWORD","DB_MIG","DB_ADMIN").stream()
+            .map(env::getProperty).filter(v->v!=null&&!v.isBlank()).map(String::strip)
+            .sorted(Comparator.comparingInt(String::length).reversed()).toList();
+    }
+
+    /** 在绑定 SQL 参数之前清理已配置凭据、常见密钥和 PostgreSQL 不接受的空字符。 */
+    private String redact(String text){
+        if(text==null)return null;
+        for(String value:credentials)text=text.replace(value,"[已脱敏]");
+        return Command.SECRET.matcher(text.replace('\0','�')).replaceAll("[已脱敏]");
+    }
+
+    /** 在任务锁内完成预算检查、分片、截断提示和计数，失败时一起回滚。 */
     Mono<Void> event(Job j,String type,String message,ModelCall call){
+        if(!"log".equals(type))return insertEvent(j,type,message,null);
+        return db.sql("""
+            select log_bytes,log_truncated from tasks
+            where id=:id and attempt=:a and status=:status for update
+            """).bind("id",j.id()).bind("a",j.attempt()).bind("status",j.status())
+            .map(row->row.get("log_truncated",Boolean.class)?-1:row.get("log_bytes",Integer.class)).one()
+            .switchIfEmpty(Mono.error(new Failure(409,"STATE_CONFLICT")))
+            .flatMap(used->used<0?Mono.<Void>empty():appendLog(j,used,message,call)).as(tx::transactional);
+    }
+
+    /** 按完整码点保留前缀，每条最多 16 KiB，避免单条大日志撑满整个 SSE 解码缓冲。 */
+    private Mono<Void> appendLog(Job j,int used,String message,ModelCall call){
+        byte[] bytes=redact(message).getBytes(StandardCharsets.UTF_8);
+        int limit=Math.min(bytes.length,LOG_LIMIT-used);
+        var parts=new ArrayList<String>();
+        int offset=0;
+        while(offset<limit){
+            int end=Math.min(limit,offset+16384);
+            while(end>offset && end<bytes.length && (bytes[end]&0xc0)==0x80)end--;
+            if(end==offset)break;
+            parts.add(new String(bytes,offset,end-offset,StandardCharsets.UTF_8));
+            offset=end;
+        }
+        boolean truncated=offset<bytes.length;
+        ModelCall safe=call==null?null:new ModelCall(call.step(),redact(call.outcome()),redact(call.reportedModel()),
+            call.totalTokens(),redact(call.tool()),call.elapsedMs());
+        return Flux.range(0,parts.size()).concatMap(i->insertEvent(j,"log",parts.get(i),i==0?safe:null))
+            .then(truncated?insertEvent(j,"log","后续日志已截断",null):Mono.empty())
+            .then(db.sql("update tasks set log_bytes=:size,log_truncated=:cut where id=:id")
+                .bind("size",used+offset).bind("cut",truncated).bind("id",j.id()).then());
+    }
+
+    /** 步骤、结果与日志共用一行，保证事件回放和统计一致。 */
+    private Mono<Void> insertEvent(Job j,String type,String message,ModelCall call){
         return db.sql("""
             with changed as (
               update tasks set seq=seq+1,version=version+1,updated_at=now(),
@@ -185,8 +237,17 @@ class Store {
             .flatMap(stopped->event(stopped,"status","STOPPING / TIMEOUT").thenReturn(stopped))
             .as(tx::transactional);
     }
-    /** 校验代次与版本，同时提交结果、事件、产物和名额释放。 */
+    /** 控制面复核工作容器返回的补丁，真实凭据始终留在控制面。 */
     Mono<Void> settle(Job j,String patch,String reason){
+        if(reason==null && (patch.getBytes(StandardCharsets.UTF_8).length>1048576 ||
+                patch.indexOf(0)>=0 || !patch.equals(redact(patch)) ||
+                patch.lines().anyMatch(line->line.equals("GIT binary patch")||line.startsWith("Binary files "))))
+            return commitResult(j,null,"DIFF_BLOCKED");
+        return commitResult(j,patch,reason);
+    }
+
+    /** 校验代次与版本，同时提交结果、事件、产物和名额释放。 */
+    private Mono<Void> commitResult(Job j,String patch,String reason){
         String status=reason==null?"PENDING_REVIEW":"FAILED";
         return get(j.id()).flatMap(current->db.sql("""
             update tasks set status=:s,reason=nullif(:r,''),phase='DONE',finished_at=clock_timestamp() where id=:id and attempt=:a

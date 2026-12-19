@@ -69,6 +69,7 @@ Node.js 24.15.0、[npm 11.12.1](https://registry.npmjs.org/npm/11.12.1)。前端
 | `typescript` / `vue-tsc` | 6.0.3 / 3.4.3 | 严格类型检查，含 Vue 单文件组件 |
 | `vite` / `@vitejs/plugin-vue` | 8.4.4 / 6.1.2 | 开发代理、编译和静态资源打包 |
 | `@types/node` / `vitest` | 24.19.5 / 5.1.2 | 构建配置类型和前端测试 |
+| `playwright-core` | 1.66.1 | I05 可选 Chrome 验收，单独安装到 `.local/i05`，不打入前端产物 |
 
 实测 TypeScript 7.1.2 会使当前 `vue-tsc` 读取 `./lib/tsc` 失败。固定 6.0.3 后严格依赖解析、类型检查、Vitest 和构建均通过。升级前同时复测四项。
 

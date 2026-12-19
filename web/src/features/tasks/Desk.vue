@@ -45,7 +45,7 @@ async function load(id:string,listen=true){
     if(route.params.id!==id || (task.value && task.value.version>result.version))return
     task.value=result
     if(listen)connect(id,()=>{if(['QUEUED','RUNNING','STOPPING'].includes(task.value?.status??''))void load(id,false)})
-    if(result.actions.includes('download')){
+    if(!diff.value && result.actions.includes('download')){
       const patch=await api<Preview>('/tasks/'+id+'/diff?format=json')
       if(route.params.id===id)diff.value=patch
     }
@@ -62,6 +62,12 @@ function onTaskChange(id:string|string[]|undefined){
 // 运行和停止事件到达时立即刷新详情，完成事件仍由流结束回调处理。
 watch(()=>entries.value.at(-1),event=>{
   if(task.value && ['QUEUED','RUNNING'].includes(task.value.status) && event?.type==='status' && /^(RUNNING|STOPPING)/.test(event.message))void load(event.taskId,false)
+})
+// 待验收时事件流已结束，定时同步其他页面的操作，离开任务即回收定时器。
+watch(()=>task.value?.status==='PENDING_REVIEW'?task.value.id:undefined,(id,_,cleanup)=>{
+  if(!id)return
+  const timer=setInterval(()=>void load(id,false),5000)
+  cleanup(()=>clearInterval(timer))
 })
 watch(()=>route.params.id,onTaskChange,{immediate:true})
 /** 提交一次验收决定并重新加载完整历史。 */

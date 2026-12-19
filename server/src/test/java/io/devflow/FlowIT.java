@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(classes=App.class,webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties={"spring.r2dbc.url=r2dbc:postgresql://127.0.0.1:55437/devflow_test","devflow.instance=flow-test","devflow.home=target/fixture","DEVFLOW_REMOTE=","ZHIPU_API_KEY="})
+    properties={"spring.r2dbc.url=r2dbc:postgresql://127.0.0.1:55437/devflow_test","devflow.instance=flow-test","devflow.home=target/fixture","DEVFLOW_REMOTE=","ZHIPU_API_KEY=fixtureI05Credential"})
 @Import(FlowIT.Fakes.class)
 class FlowIT {
     /** 构造测试模型的结构化工具输出。 */
@@ -292,6 +292,150 @@ class FlowIT {
         assertEquals("working\n",Files.readString(clean.resolve("C")));
         assertEquals("test\n",Files.readString(clean.resolve("测试 Test.java")));
         System.out.println("AC10 #"+id+" sha="+sha+" files="+PatchStats.parse(patch));
+    }
+
+    @Autowired Api api;
+    /** 在实库领取一次，由测试替身控制日志输出时序。 */
+    Job streamJob(String name)throws Exception{
+        for(int i=0;!runner.ready&&i<100;i++)Thread.sleep(100);
+        assertTrue(runner.ready);
+        fakes.pause=true;
+        long id=store.create(command(name).validate(),"LOCAL","a".repeat(40)).block().job().id();
+        var job=new Store(store.db,store.tx).claim().block();
+        assertEquals(id,job.id());
+        return job;
+    }
+
+    /** 走真实 HTTP 流，逐条解码而不聚合整个响应。 */
+    Flux<Event> stream(long id,long cursor){
+        return org.springframework.web.reactive.function.client.WebClient.create("http://127.0.0.1:"+port)
+            .get().uri("/api/v1/tasks/"+id+"/events").header("Last-Event-ID",""+cursor)
+            .retrieve().bodyToFlux(Event.class);
+    }
+
+    /** 可选的 Chrome 验收与实库测试共享同一条任务时间线。 */
+    Process browser(Job job,String mode)throws Exception{
+        if(!"1".equals(System.getenv("I05_BROWSER")))return null;
+        var process=new ProcessBuilder("node","../scripts/verify-events.mjs",""+port,""+job.id(),mode);
+        process.environment().keySet().removeIf(k->k.startsWith("DB_")||k.equals("ZHIPU_API_KEY"));
+        return process.redirectErrorStream(true).start();
+    }
+
+    /** 浏览器断言失败或超时都使验收失败。 */
+    void checkBrowser(Process process)throws Exception{
+        if(process==null)return;
+        try{
+            assertTrue(process.waitFor(35,java.util.concurrent.TimeUnit.SECONDS));
+            String report=new String(process.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(0,process.exitValue(),report);
+            System.out.print(report);
+        }finally{process.destroyForcibly();}
+    }
+
+    /** 五个空闲订阅超过连接池上限，仍应同时收到心跳，且不占用事件序号。 */
+    @Test void idleSubscribers()throws Exception{
+        try{
+            var job=streamJob("heartbeat");
+            long start=System.nanoTime();
+            var beats=Flux.range(1,5).flatMap(n->api.events(job.id(),job.seq()).next()).collectList()
+                .block(Duration.ofSeconds(24));
+            assertTrue(System.nanoTime()-start>=Duration.ofSeconds(15).toNanos());
+            assertEquals(5,beats.size());
+            for(var beat:beats){
+                assertEquals("heartbeat",beat.comment());
+                assertNull(beat.id());
+                assertNull(beat.data());
+            }
+            assertEquals(job.seq(),store.get(job.id()).block().seq());
+            store.settle(job,null,"INTERRUPTED").block();
+        }finally{fakes.pause=false;}
+    }
+
+    /** 第八条后断开十秒，补发与全量回放均逐项比对，并核对只领取了一次。 */
+    @Test void reconnect()throws Exception{
+        try{
+            var job=streamJob("AC05");
+            long id=job.id();
+            Process chrome=browser(job,"reconnect");
+            var expected=java.util.stream.IntStream.rangeClosed(1,30).mapToObj(n->"line-"+n).toList();
+            var writer=Flux.interval(Duration.ofSeconds(1)).take(30)
+                .concatMap(n->store.event(job,"log",expected.get(n.intValue())))
+                .then(store.settle(job,"diff --git a/A b/A\n--- a/A\n+++ b/A\n@@ -1 +1 @@\n-x\n+y\n",null)).toFuture();
+            // 另一订阅每读三条就断开，同一任务的写入与主订阅应不受影响。
+            var churn=Flux.range(0,11).concatMap(n->stream(id,n*3).take(3)).map(Event::seq).collectList().toFuture();
+            var first=stream(id,0).take(10).collectList().block(Duration.ofSeconds(16));
+            assertEquals("line-8",first.getLast().message());
+            Thread.sleep(10000);
+            var rest=stream(id,first.getLast().seq()).collectList().block(Duration.ofSeconds(25));
+            writer.get(5,java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(java.util.stream.LongStream.rangeClosed(1,33).boxed().toList(),
+                churn.get(5,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(11,rest.getFirst().seq());
+            assertEquals("end",rest.getLast().type());
+            var all=new ArrayList<>(first);
+            all.addAll(rest);
+            assertEquals(expected,all.stream().filter(e->e.type().equals("log")).map(Event::message).toList());
+            assertEquals(all.subList(0,all.size()-1),stream(id,0).filter(e->!e.type().equals("end"))
+                .collectList().block(Duration.ofSeconds(5)));
+            assertEquals(1,all.stream().filter(e->e.message().equals("RUNNING")).count());
+            assertEquals(1,store.get(id).block().attempt());
+            if(chrome!=null && chrome.isAlive()){
+                chrome.getOutputStream().write(1);
+                chrome.getOutputStream().flush();
+            }
+            checkBrowser(chrome);
+        }finally{fakes.pause=false;}
+    }
+
+    /** 锁内截断、回滚、慢读取消与正常 HTTP 回放相互隔离。 */
+    @org.junit.jupiter.api.extension.ExtendWith(OutputCaptureExtension.class)
+    @Test void logBudget(CapturedOutput output)throws Exception{
+        try{
+            var job=streamJob("AC11");
+            long id=job.id();
+            String secret="fixtureI05Credential";
+            var rollback=store.event(job,"log","rollback").then(Mono.error(new IllegalStateException("rollback")));
+            StepVerifier.create(store.tx.transactional(rollback)).expectErrorMessage("rollback").verify();
+            String prefix="<b>HTML</b> "+secret;
+            store.event(job,"log",prefix).block();
+            int left=2097152-"<b>HTML</b> [已脱敏]".getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            store.event(job,"log","x".repeat(left-2)).block();
+            Flux.range(0,6).flatMap(n->store.event(job,"log","界"+n)).then().block();
+            store.event(job,"phase","CHECK").then(store.settle(job,null,"INTERRUPTED")).block();
+            var observer=spy(store);
+            var slow=new Api(observer,repos,runner,api.model).events(id,0);
+            StepVerifier.create(slow,1).expectNextCount(1).then(()->{
+                var history=stream(id,0).collectList().block(Duration.ofSeconds(12));
+                long seq=0;
+                for(var e:history)if(!e.type().equals("end"))assertEquals(++seq,e.seq());
+                assertEquals("end",history.getLast().type());
+                assertEquals("FAILED",history.getLast().message());
+                assertEquals("CHECK",history.get(history.size()-3).message());
+                var logs=history.stream().filter(e->e.type().equals("log")).map(Event::message).toList();
+                assertEquals("<b>HTML</b> [已脱敏]",logs.getFirst());
+                assertEquals("后续日志已截断",logs.getLast());
+                assertEquals(1,Collections.frequency(logs,"后续日志已截断"));
+                assertEquals("x".repeat(left-2),String.join("",logs.subList(1,logs.size()-1)));
+                verify(observer,times(1)).events(anyLong(),anyLong());
+            }).thenCancel().verify(Duration.ofSeconds(18));
+            assertEquals(1,stream(id,store.get(id).block().seq()).count().block());
+            checkBrowser(browser(job,"logs"));
+            assertFalse(output.getAll().contains(secret));
+        }finally{fakes.pause=false;}
+    }
+
+    /** 控制面独立拒绝三种不安全产物，详情不提供入口且无法下载。 */
+    @Test void blockedDownloads()throws Exception{
+        var client=WebTestClient.bindToServer().baseUrl("http://127.0.0.1:"+port+"/api/v1/tasks").build();
+        try{
+            for(String patch:List.of("x".repeat(1048577),"a\0b","+fixtureI05Credential")){
+                var job=streamJob("blocked");
+                store.settle(job,patch,null).block();
+                client.get().uri("/"+job.id()).exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.reason").isEqualTo("DIFF_BLOCKED").jsonPath("$.actions").isEmpty();
+                client.get().uri("/"+job.id()+"/diff?download=true").exchange().expectStatus().isNotFound();
+            }
+        }finally{fakes.pause=false;}
     }
 
     /** 验证版本固定、并发、事务、回放、补丁与验收。 */
