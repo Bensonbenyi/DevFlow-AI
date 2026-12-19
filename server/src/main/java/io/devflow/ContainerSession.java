@@ -80,7 +80,14 @@ final class ContainerSession implements ToolSession {
 
     /** 只传已固定提交中的授权文件。 */
     void prepare(String file,String original)throws Exception{
-        Failure.require("OK".equals(start().request("prepare",Map.of("file",file,"text",original))),"PREPARE_FAILED");
+        prepare(Map.of(file,original),false);
+    }
+
+    /** 每帧只传一个已校验文件，全部就绪后才能发起动作。 */
+    void prepare(Map<String,String> files,boolean directory)throws Exception{
+        Failure.require("OK".equals(start().request("prepare",Map.of("directory",directory,"count",files.size()))),"PREPARE_FAILED");
+        for(var entry:files.entrySet())
+            Failure.require("OK".equals(channel.request("file",Map.of("file",entry.getKey(),"text",entry.getValue()))),"PREPARE_FAILED");
     }
 
     /** 不转发模型标识、用量、任务描述或会话。 */
@@ -90,7 +97,21 @@ final class ContainerSession implements ToolSession {
 
     /** 仅接受正常退出且没有多余帧的最终补丁。 */
     String collect()throws Exception{
-        String patch=channel.request("collect","");
+        channel.send("collect","");
+        var encoded=new StringBuilder();
+        while(true){
+            var frame=channel.receive();
+            String type=frame.get("type").asString(),part=frame.get("payload").asString();
+            if(type.equals("error")&&Worker.ERRORS.contains(part))throw new Failure(part);
+            Failure.require(type.equals("collect")&&frame.get("payload").isString(),"ARTIFACT_FAILED");
+            if(part.isEmpty())break;
+            Failure.require(encoded.length()+part.length()<=1398104,"DIFF_BLOCKED");
+            encoded.append(part);
+        }
+        byte[] bytes=Base64.getDecoder().decode(encoded.toString());
+        Failure.require(bytes.length<=1048576,"DIFF_BLOCKED");
+        String patch=java.nio.charset.StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+        Command.safe(patch);
         process.getOutputStream().close();
         if(!process.waitFor(10,TimeUnit.SECONDS)||process.exitValue()!=0||channel.in().read()!=-1)
             throw new Failure("ARTIFACT_FAILED");

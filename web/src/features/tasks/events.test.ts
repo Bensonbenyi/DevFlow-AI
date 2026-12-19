@@ -22,7 +22,7 @@ test('入队与执行状态能分别回放',()=>{
 test('失败记录包含具体轮次、工具与中文原因',()=>{
   const event={taskId:'1',seq:2,type:'status',message:'STOPPING / TIMEOUT',at:''}
   expect(progressText(event)).toBe('正在停止并清理工作区 · 执行超时')
-  expect(progressText({...event,message:'FAILED / STEP_LIMIT'})).toContain('8 轮')
+  expect(progressText({...event,message:'FAILED / STEP_LIMIT'})).toContain('12 轮')
   const call={step:3,tool:'replace_text',reportedModel:null,totalTokens:null,elapsedMs:23,outcome:'TOOL_DENIED'}
   const summary=progressText({...event,type:'log',call})
   expect(summary).toContain('第 3 轮 · 替换文本 · 工具调用超出授权范围')

@@ -62,11 +62,12 @@ class Runner implements ExecutionRunner {
     /** 按剩余总时限准备、编辑和检查文件，清理成功后才发布。 */
     public Mono<Void> run(Job j){
         var workspace=new ContainerSession(runtime,j.id(),j.attempt());
-        Duration remaining=Duration.between(Instant.now(),j.startedAt().plusSeconds(120));
+        Duration remaining=Duration.between(Instant.now(),j.startedAt().plusSeconds(300));
         Mono<Result> execution=Mono.fromCallable(()->{
-            String original=read(repos.cache(j.input().repoId()),j.sha(),j.input().file());
-            workspace.prepare(j.input().file(),original);
-            return original;
+            if(j.input().directory())repos.allowed(j.input());
+            var files=snapshot(repos.cache(j.input().repoId()),j.sha(),j.input());
+            workspace.prepare(files,j.input().directory());
+            return true;
         }).subscribeOn(IO).onErrorMap(e->new Failure("PREPARE_FAILED"))
             .flatMap(original->store.event(j,"phase","EDIT")
                 .then(agent.run(j,workspace,call->store.event(j,"log",call.summary(),call)))

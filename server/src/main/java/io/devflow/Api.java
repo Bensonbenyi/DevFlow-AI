@@ -89,6 +89,10 @@ class Api {
             })).repeat(()->!closed.get());
         });
     }
+    /** 新客户端同时获取文件统计与补丁，保留原有纯文本下载契约。 */
+    @GetMapping(value="/tasks/{id}/diff",params="format=json")
+    Mono<Map<String,Object>> preview(@PathVariable long id){return store.preview(id);}
+
     /** 以文本预览补丁或返回下载附件。 */
     @GetMapping("/tasks/{id}/diff")
     Mono<ResponseEntity<String>> diff(@PathVariable long id,@RequestParam(defaultValue="false") boolean download){

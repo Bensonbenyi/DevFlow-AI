@@ -52,7 +52,24 @@ class Failure extends RuntimeException {
 }
 
 record Command(String requestId,String repoId,String branch,String file,String description,
-               String acceptanceCriteria,String agent,String title) {
+               String acceptanceCriteria,String agent,String title,String scope) {
+    /** 保留旧调用方的单文件语义。 */
+    Command(String requestId,String repoId,String branch,String file,String description,String criteria,String agent,String title){
+        this(requestId,repoId,branch,file,description,criteria,agent,title,"file");
+    }
+    /** 只有显式指定目录才允许扩大访问范围。 */
+    boolean directory(){return "directory".equals(scope);}
+
+    /** 共用同一份跨平台文件名规则，拒绝隐藏目录和设备名。 */
+    static void path(String file){
+        Failure.require(file!=null && file.length()<=220 &&
+            file.matches("[\\p{L}0-9_][\\p{L}0-9_. /-]*") &&
+            !file.matches("(?i).*(\\.(pem|key|pfx|p12|env)|id_rsa|id_ed25519|credentials|secrets?)$"),"INVALID_PATH");
+        for(String part:file.split("/",-1))
+            Failure.require(!part.isBlank() && !part.startsWith(".") && !part.endsWith(".") && !part.endsWith(" ")
+                && !part.matches("(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])([.].*)?"),"INVALID_PATH");
+        safe(file);
+    }
     /** 兼容未指定标题的单文件请求。 */
     Command(String requestId,String repoId,String branch,String file,String description,String criteria,String agent){
         this(requestId,repoId,branch,file,description,criteria,agent,null);
@@ -68,18 +85,17 @@ record Command(String requestId,String repoId,String branch,String file,String d
         Failure.require(requestId!=null && requestId.matches("[a-zA-Z0-9_-]{1,80}") &&
             description!=null && !description.isBlank() && description.length()<=4000 &&
             acceptanceCriteria!=null && !acceptanceCriteria.isBlank() && acceptanceCriteria.length()<=1000,"INVALID_INPUT");
-        Failure.require(file!=null && file.length()<=220 &&
-            file.matches("[\\p{L}0-9_][\\p{L}0-9_. /-]*") &&
-            !file.matches("(?i).*(\\.(pem|key|pfx|p12|env)|id_rsa|id_ed25519|credentials|secrets?)$"),"INVALID_PATH");
-        for(String part:file.split("/",-1))
-            Failure.require(!part.isBlank() && !part.startsWith(".") && !part.endsWith(".") && !part.endsWith(" ")
-                && !part.matches("(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])([.].*)?"),"INVALID_PATH");
-        safe(requestId); safe(file); safe(description); safe(acceptanceCriteria);
+        if(directory())Failure.require(file==null,"INVALID_SCOPE");
+        else{
+            Failure.require(scope==null||scope.equals("file"),"INVALID_SCOPE");
+            path(file);
+        }
+        safe(requestId); safe(description); safe(acceptanceCriteria);
         String body=description.strip();
         String name=title==null?body.substring(0,body.offsetByCodePoints(0,Math.min(80,body.codePointCount(0,body.length())))):title.strip();
         Failure.require(!name.isBlank() && name.codePointCount(0,name.length())<=80,"INVALID_TITLE");
         safe(name);
-        return new Command(requestId,repoId,branch,file,body,acceptanceCriteria.strip(),"builtin",name);
+        return new Command(requestId,repoId,branch,file,body,acceptanceCriteria.strip(),"builtin",name,directory()?"directory":"file");
     }
 }
 record Job(long id,int attempt,Command input,String source,String sha,String status,String phase,

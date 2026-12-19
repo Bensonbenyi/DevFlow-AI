@@ -39,6 +39,10 @@ class AgentTest {
                 String body=chunk+"\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"PRIVATE_\"}}]}\n\n"+
                     chunk+"\"delta\":{\"reasoning_content\":\"MARKER\",\"tool_calls\":[{\"index\":0,\"id\":\"id"+i+"\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\"}}]}}]}\n\n"+
                     chunk+"\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"}\"}}]}}]}\n\n";
+                if(i==7){
+                    exchange.sendResponseHeaders(401,-1);
+                    return;
+                }
                 if(i==4)body=chunk+"\"delta\":{\"role\":\"assistant\",\"content\":\"text only\"}}]}\n\n";
                 if(i==5)body+=chunk+"\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"extra\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{}\"}}]}}]}\n\n";
                 if(i==6)body=body.replace("\"arguments\":\"}\"","\"arguments\":\"wrong}\"");
@@ -68,13 +72,22 @@ class AgentTest {
                 StepVerifier.create(GlmClient.session(model,command).next(""))
                     .expectErrorMessage("AGENT_FAILED").verify(Duration.ofSeconds(10));
             }
-            assertEquals(6,requests.size());
+            // 用真实 SDK 的认证错误验证失败路径，任何失败帧都不应触发工具。
+            var directory=GlmClient.build("fake","http://127.0.0.1:"+mock.getAddress().getPort()+"/api/paas/v4",true);
+            var denied=GlmClient.session(directory,command);
+            var calls=new AtomicInteger();
+            StepVerifier.create(new BuiltinAgentAdapter(c->denied).round(denied,a->{
+                calls.incrementAndGet();
+                return "OK";
+            },call->Mono.empty(),1,"")).expectErrorMessage("AGENT_FAILED").verify(Duration.ofSeconds(10));
+            assertEquals(0,calls.get());
+            assertEquals(7,requests.size());
             for(var r:requests){
                 assertEquals("enabled",r.at("/thinking/type").asString());
                 assertFalse(r.at("/thinking/clear_thinking").asBoolean());
                 assertEquals("glm-5.3-flash",r.get("model").asString());
                 assertTrue(r.get("tool_stream").asBoolean()&&r.get("stream").asBoolean());
-                assertEquals(3,r.get("tools").size());
+                assertEquals(r==requests.getLast()?6:3,r.get("tools").size());
             }
         }finally{mock.stop(0);}
     }

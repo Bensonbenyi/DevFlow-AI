@@ -61,6 +61,12 @@ class FlowIT {
                 AtomicInteger step=new AtomicInteger();
                 return result->{
                     int n=step.incrementAndGet();
+                    if(input.directory())return Mono.just(switch(n){
+                        case 1 -> action("read_file","{\"path\":\"Greeting.java\"}");
+                        case 2 -> action("replace_text","{\"path\":\"Greeting.java\",\"old\":\"Hello\",\"new\":\"Hi\"}");
+                        case 3 -> action("create_file","{\"path\":\"tests/T.java\",\"content\":\"class T {}\"}");
+                        default -> action("finish","{\"summary\":\"done\"}");
+                    });
                     if(input.description().equals("timeout"))return Mono.error(new java.util.concurrent.TimeoutException());
                     if(input.description().equals("escape"))return Mono.just(action("read_file","{\"path\":\"../secret\"}"));
                     if(n==1||input.description().equals("loop"))return Mono.just(action("read_file","{}"));
@@ -241,6 +247,53 @@ class FlowIT {
         }finally{fakes.pause=false;}
     }
 
+    /** 由测试夹具制造四种 Git 状态，从网页预览与下载接口核对同一份补丁。 */
+    @Test void completeTree(@org.junit.jupiter.api.io.TempDir Path root)throws Exception{
+        String origin="http://127.0.0.1:"+port;
+        web=WebTestClient.bindToServer().baseUrl(origin).defaultHeader("Origin",origin).build();
+        var baseline=Map.of("A","one\n","B","two\n","C","three\n",".gitignore","build/\n");
+        Path copy=root.resolve("copy"),clean=root.resolve("clean");
+        var tools=new FileTools(copy);
+        tools.prepare(baseline,true);
+        git(copy,"init","--template=");
+        git(copy,"add",".");
+        git(copy,"-c","user.name=fixture","-c","user.email=test@example.invalid","commit","-m","base");
+        String sha=git(copy,"rev-parse","HEAD").strip();
+        git(root,"-c","protocol.file.allow=always","clone","copy","clean");
+        Files.writeString(copy.resolve("A"),"committed\n");
+        git(copy,"-c","user.name=fixture","-c","user.email=test@example.invalid","commit","-am","edit");
+        git(copy,"rm","B");
+        Files.writeString(copy.resolve("C"),"working\n");
+        Files.writeString(copy.resolve("测试 Test.java"),"test\n");
+        Files.writeString(Files.createDirectory(copy.resolve("build")).resolve("log"),"ignored");
+        String patch=tools.collect();
+        assertFalse(patch.contains("ignored"));
+        for(int i=0;!runner.ready&&i<100;i++)Thread.sleep(100);
+        fakes.pause=true;
+        long id;
+        try{
+            var cmd=new Command(UUID.randomUUID().toString(),"greeting-demo","main",null,"AC10","four",null,null,"directory");
+            id=store.create(cmd.validate(),"LOCAL",sha).block().job().id();
+            var job=new Store(store.db,store.tx).claim().block();
+            assertEquals(id,job.id());
+            store.settle(job,patch,null).block();
+        }finally{fakes.pause=false;}
+        String url="/api/v1/tasks/"+id+"/diff";
+        web.get().uri(url+"?format=json").exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.files.length()").isEqualTo(4).jsonPath("$.files[1].kind").isEqualTo("deleted")
+            .jsonPath("$.files[3].path").isEqualTo("测试 Test.java").jsonPath("$.patch").isEqualTo(patch);
+        byte[] bytes=web.get().uri(url+"?download=true").exchange().expectStatus().isOk()
+            .expectBody().returnResult().getResponseBody();
+        Files.write(root.resolve("download.patch"),bytes);
+        git(clean,"apply","--check","../download.patch");
+        git(clean,"apply","../download.patch");
+        assertEquals("committed\n",Files.readString(clean.resolve("A")));
+        assertFalse(Files.exists(clean.resolve("B")));
+        assertEquals("working\n",Files.readString(clean.resolve("C")));
+        assertEquals("test\n",Files.readString(clean.resolve("测试 Test.java")));
+        System.out.println("AC10 #"+id+" sha="+sha+" files="+PatchStats.parse(patch));
+    }
+
     /** 验证版本固定、并发、事务、回放、补丁与验收。 */
     @org.junit.jupiter.api.extension.ExtendWith(OutputCaptureExtension.class)
     @Test void lifecycle(CapturedOutput logs)throws Exception{
@@ -276,6 +329,12 @@ class FlowIT {
             post("",new Command("bad","greeting-demo","main","Greeting.java","x","a",null,title)).expectStatus().isBadRequest().expectBody().jsonPath("$.code").exists();
         post("",new Command("bad","cloud","main","Greeting.java","x","a","unknown")).expectStatus().isBadRequest().expectBody().jsonPath("$.code").exists();
         post("",new Command("bad","https://host/repo","main","Greeting.java","x","a",null)).expectStatus().isForbidden().expectBody().jsonPath("$.code").exists();
+        post("",Map.of("requestId","missing","repoId","greeting-demo","branch","main","description","x","acceptanceCriteria","a"))
+            .expectStatus().isBadRequest().expectBody().jsonPath("$.code").isEqualTo("INVALID_PATH");
+        post("",new Command("both","greeting-demo","main","Greeting.java","x","a",null,null,"directory"))
+            .expectStatus().isBadRequest().expectBody().jsonPath("$.code").isEqualTo("INVALID_SCOPE");
+        post("",new Command("denied","cloud","main",null,"x","a",null,null,"directory"))
+            .expectStatus().isForbidden().expectBody().jsonPath("$.code").isEqualTo("REPO_DENIED");
         fakes.pause=true;
         var override=GlmClient.JSON.valueToTree(c);
         ((tools.jackson.databind.node.ObjectNode)override).put("thinking",false);
@@ -408,9 +467,17 @@ class FlowIT {
                 assertTrue(history.stream().anyMatch(event->event.call()!=null && event.call().step()==1 &&
                     entry.getValue().equals(event.call().outcome())));
             if(entry.getKey().equals("loop"))
-                assertEquals(8,history.stream().filter(event->event.call()!=null && event.call().outcome().equals("STARTED")).count());
+                assertEquals(12,history.stream().filter(event->event.call()!=null && event.call().outcome().equals("STARTED")).count());
             web.get().uri("/api/v1/tasks/"+failed+"/diff").exchange().expectStatus().isNotFound().expectBody().jsonPath("$.code").exists();
         }
+        var multi=new Command(UUID.randomUUID().toString(),"greeting-demo","main",null,"multi","two files",null,null,"directory");
+        long multiId=create(multi);
+        var edited=waitFor(multiId);
+        assertEquals("PENDING_REVIEW",edited.status(),edited.reason());
+        assertTrue(edited.input().directory());
+        assertEquals(List.of("Greeting.java","tests/T.java"),PatchStats.parse(store.diff(multiId).block()).stream()
+            .map(PatchStats::path).toList());
+        post("",multi).expectStatus().isOk().expectBody().jsonPath("$.id").isEqualTo(""+multiId);
         long pending=create(command("pending"));
         assertEquals("PENDING_REVIEW",waitFor(pending).status());
         

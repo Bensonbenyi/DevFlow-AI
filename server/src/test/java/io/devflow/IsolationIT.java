@@ -89,6 +89,46 @@ class IsolationIT {
         assertTrue(docker("ps","-aq","--filter=label=devflow.instance=contract").isEmpty());
     }
 
+    /** 在容器放置真实父目录链接，写入与最终遍历都必须拒绝。 */
+    @Test void linkedDirectory()throws Exception{
+        for(int i=0;i<2;i++){
+            var session=new ContainerSession(runtime,40+i,1);
+            try{
+                session.prepare(Map.of("a","text"),true);
+                docker("exec",session.name,"ln","-s","/tmp/home","/tmp/task/escape");
+                if(i==0){
+                    var create=new Action("create_file",Worker.JSON.createObjectNode()
+                        .put("path","escape/test").put("content","no"),null,null);
+                    assertEquals("TOOL_DENIED",assertThrows(Failure.class,()->session.act(create)).getMessage());
+                }else{
+                    session.act(new Action("read_file",Worker.JSON.createObjectNode().put("path","a"),null,null));
+                    session.act(new Action("finish",Worker.JSON.createObjectNode().put("summary","ok"),null,null));
+                    assertEquals("DIFF_BLOCKED",assertThrows(Failure.class,session::collect).getMessage());
+                }
+            }finally{session.remove();}
+        }
+    }
+
+    /** 走满十二轮，以多帧传回超过单帧上限的补丁，并核对正文没有截断。 */
+    @Test void largePatch()throws Exception{
+        var session=new ContainerSession(runtime,42,1);
+        try{
+            var files=new TreeMap<String,String>();
+            for(int i=0;i<9;i++)files.put("file"+i,"a".repeat(32000));
+            session.prepare(files,true);
+            // 测试夹具模拟外部文件树变化，生产工具不开放命令。
+            docker("exec",session.name,"sed","-i","s/a/b/g","/tmp/task/file0","/tmp/task/file1","/tmp/task/file2",
+                "/tmp/task/file3","/tmp/task/file4","/tmp/task/file5","/tmp/task/file6","/tmp/task/file7","/tmp/task/file8");
+            for(int i=0;i<11;i++)
+                session.act(new Action("read_file",Worker.JSON.createObjectNode().put("path","file0"),null,null));
+            session.act(new Action("finish",Worker.JSON.createObjectNode().put("summary","ok"),null,null));
+            String patch=session.collect();
+            assertTrue(patch.length()>Worker.LIMIT);
+            assertEquals(9,PatchStats.parse(patch).size());
+            assertEquals(9,patch.lines().filter(line->line.equals("+"+"b".repeat(32000))).count());
+        }finally{session.remove();}
+    }
+
     /** 暂停真实容器使读取阻塞，同时挂起停止事务，核对截止时间到达后先回收再结算。 */
     @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
     @Test void blockedPipe(@TempDir Path dir,org.springframework.boot.test.system.CapturedOutput logs)throws Exception{
@@ -111,9 +151,9 @@ class IsolationIT {
             finally{ended.countDown();}
         },events);
         var runner=new Runner(store,repos,blocked,runtime);
-        // 默认只余 8 秒，显式开启 fullDeadline 时从第 0 秒开始等待完整的 120 秒。
-        int budget=Boolean.getBoolean("fullDeadline")?120:8;
-        Instant start=Instant.now().minusSeconds(120-budget);
+        // 默认只余 8 秒，显式开启 fullDeadline 时从第 0 秒开始等待完整的 300 秒。
+        int budget=Boolean.getBoolean("fullDeadline")?300:8;
+        Instant start=Instant.now().minusSeconds(300-budget);
         Job job=new Job(3,1,input,"LOCAL",sha,"RUNNING","PREPARE",1,1,start,start,null,null,null);
         Job stopped=new Job(3,1,input,"LOCAL",sha,"STOPPING","EDIT",2,2,start,start,"TIMEOUT",null,null);
         when(store.event(any(),anyString(),anyString())).thenReturn(Mono.empty());
@@ -124,7 +164,7 @@ class IsolationIT {
         try{
             assertTrue(reading.await(7,TimeUnit.SECONDS));
             assertTrue(ended.await(budget+5,TimeUnit.SECONDS));
-            assertTrue(Duration.between(start,Instant.now()).toMillis()>=119900);
+            assertTrue(Duration.between(start,Instant.now()).toMillis()>=299900);
             Flux.interval(Duration.ofMillis(100)).concatMap(n->Mono.fromCallable(()->
                 docker("ps","-aq","--filter=name=^/"+session.name+"$")).subscribeOn(Repositories.IO))
                 .filter(String::isEmpty).next().block(Duration.ofSeconds(10));

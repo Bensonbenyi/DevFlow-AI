@@ -23,7 +23,7 @@ class Store {
     /** 将同一行的请求与运行信息还原为任务快照。 */
     static Job map(Readable r){
         var c=new Command(r.get("request_id",String.class),r.get("repo_id",String.class),r.get("branch",String.class),
-            r.get("file",String.class),r.get("description",String.class),r.get("acceptance_criteria",String.class),r.get("agent",String.class),r.get("title",String.class));
+            r.get("file",String.class),r.get("description",String.class),r.get("acceptance_criteria",String.class),r.get("agent",String.class),r.get("title",String.class),r.get("scope",String.class));
         return new Job(r.get("id",Long.class),r.get("attempt",Integer.class),c,r.get("source",String.class),
             r.get("sha",String.class),r.get("status",String.class),r.get("phase",String.class),r.get("version",Long.class),
             r.get("seq",Long.class),r.get("created_at",OffsetDateTime.class).toInstant(),
@@ -50,9 +50,9 @@ class Store {
     /** 串行提交入队记录并复查请求号，避免较早的入队时间晚于后续任务提交。 */
     Mono<Created> create(Command c,String source,String sha){
         var insert=db.sql("""
-            insert into tasks(request_id,repo_id,branch,file,description,acceptance_criteria,source,sha,title)
-            values(:req,:repo,:branch,:file,:description,:criteria,:source,:sha,:title) returning *
-            """).bind("req",c.requestId()).bind("repo",c.repoId()).bind("branch",c.branch()).bind("file",c.file())
+            insert into tasks(request_id,repo_id,branch,file,description,acceptance_criteria,source,sha,title,scope)
+            values(:req,:repo,:branch,nullif(:file,''),:description,:criteria,:source,:sha,:title,:scope) returning *
+            """).bind("req",c.requestId()).bind("repo",c.repoId()).bind("branch",c.branch()).bind("scope",c.scope()).bind("file",c.directory()?"":c.file())
             .bind("description",c.description()).bind("criteria",c.acceptanceCriteria()).bind("source",source).bind("sha",sha)
             .bind("title",c.title()).map(Store::map).one()
             .flatMap(j->event(j,"status","QUEUED").then(get(j.id())).map(job->new Created(job,true)));
@@ -154,14 +154,24 @@ class Store {
                 r.get("attempt",Integer.class),r.get("v",Integer.class),r.get("type",String.class),
                 r.get("message",String.class),r.get("at",OffsetDateTime.class).toInstant(),call(r))).all();
     }
+    /** 预览读取已落库的文件统计，旧任务按补丁即时计算。 */
+    Mono<Map<String,Object>> preview(long id){
+        return db.sql("select patch,file_stats::text as stats from task_artifacts join tasks on id=task_id where id=:id and creator_id='local'")
+            .bind("id",id).map(r->{
+                String patch=r.get("patch",String.class),stats=r.get("stats",String.class);
+                return Map.<String,Object>of("patch",patch,"files",stats==null?PatchStats.parse(patch):Worker.JSON.readTree(stats));
+            }).one().switchIfEmpty(Mono.error(new Failure(404,"NO_PATCH")));
+    }
+
     /** 保存 UTF-8 补丁、字节数与 SHA-256 摘要。 */
     Mono<Void> artifact(long id,String patch){
         return Mono.defer(()->{
             try {
                 byte[] data=patch.getBytes(StandardCharsets.UTF_8);
                 String digest=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
-                return db.sql("insert into task_artifacts(task_id,patch,bytes,digest) values(:id,:patch,:size,:digest)")
-                    .bind("id",id).bind("patch",patch).bind("size",data.length).bind("digest",digest).then();
+                return db.sql("insert into task_artifacts(task_id,patch,bytes,digest,file_stats) values(:id,:patch,:size,:digest,cast(:stats as jsonb))")
+                    .bind("id",id).bind("patch",patch).bind("size",data.length).bind("digest",digest)
+                    .bind("stats",Worker.JSON.writeValueAsString(PatchStats.parse(patch))).then();
             }catch(Exception e){return Mono.error(e);}
         });
     }

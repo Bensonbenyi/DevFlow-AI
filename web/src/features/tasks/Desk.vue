@@ -1,16 +1,20 @@
-<!-- 单文件工作台，提供提交、事件回放、补丁下载与验收。 -->
+<!-- 代码工作台，提供提交、事件回放、补丁下载与验收。 -->
 <script setup lang="ts">
 import {computed,ref,watch} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import {api,base,type Task,type Options} from '../../api'
+import {api,base,type Task,type Preview,type Options} from '../../api'
 import {describe,progressText} from './progress'
+import FileDiff from './FileDiff.vue'
 import TaskCenter from './TaskCenter.vue'
 import {useTaskEvents} from './useTaskEvents'
 const route=useRoute(), router=useRouter()
 const options=ref<Options>(), selection=ref(0), lookup=ref(''), error=ref(''), busy=ref(false)
 const repo=computed(()=>options.value?.repositories[selection.value])
-const task=ref<Task>(), diff=ref(''), comment=ref('')
+const task=ref<Task>(), diff=ref<Preview>(), comment=ref('')
 const title=ref("修复空白用户名的问候语")
+const scope=ref<'file'|'directory'>('file')
+// 切换仓库时恢复最小范围，避免沿用上一个仓库的选择。
+watch(selection,()=>scope.value='file')
 const file=ref('Greeting.java'), description=ref('为空白用户名返回访客问候，保留方法签名')
 const titleLength=computed(()=>Array.from(title.value.trim()).length)
 // 提交入口与按钮共用校验，按 Unicode 码点计数，避免误判表情字符。
@@ -25,7 +29,7 @@ let last='', requestId=''
 async function submit(){
   if(!repo.value||busy.value||!options.value?.configured||!validTitle.value)return
   const {repoId,branch}=repo.value
-  const form={title:title.value.trim(),repoId,branch,file:file.value,description:description.value,acceptanceCriteria:criteria.value}
+  const form={title:title.value.trim(),repoId,branch,...(scope.value==='directory'?{scope:'directory'}:{file:file.value}),description:description.value,acceptanceCriteria:criteria.value}
   if(last!==JSON.stringify(form)){last=JSON.stringify(form);requestId=crypto.randomUUID()}
   busy.value=true;error.value=''
   try{
@@ -42,14 +46,14 @@ async function load(id:string,listen=true){
     task.value=result
     if(listen)connect(id,()=>{if(['QUEUED','RUNNING','STOPPING'].includes(task.value?.status??''))void load(id,false)})
     if(result.actions.includes('download')){
-      const patch=await api<string>('/tasks/'+id+'/diff')
+      const patch=await api<Preview>('/tasks/'+id+'/diff?format=json')
       if(route.params.id===id)diff.value=patch
     }
   }catch(e){if(route.params.id===id)fail(e)}
 }
 /** 切换任务时释放旧订阅，清空上一个任务的补丁、意见和错误。 */
 function onTaskChange(id:string|string[]|undefined){
-  close();error.value='';task.value=undefined;diff.value='';comment.value=''
+  close();error.value='';task.value=undefined;diff.value=undefined;comment.value=''
   if(id && typeof id==='string'){
     if(/^\d+$/.test(id))void load(id)
     else error.value='请输入数字任务号'
@@ -76,7 +80,7 @@ async function review(decision:string){
 <form @submit.prevent="router.push('/'+lookup)"><input aria-label="任务号" required pattern="[0-9]+" placeholder="输入任务号" v-model="lookup"><button class="light">打开</button></form>
 <span class="identity">●　{{ options?.user||'local' }}</span></nav></header>
 <main>
-<div class="top"><div><small>WORKSPACE　/　单文件任务</small><h1>{{route.name==='center'?'任务中心':route.params.id?'任务 #'+route.params.id:'新建代码任务'}}</h1></div>
+<div class="top"><div><small>WORKSPACE　/　代码任务</small><h1>{{route.name==='center'?'任务中心':route.params.id?'任务 #'+route.params.id:'新建代码任务'}}</h1></div>
 <div class="links"><RouterLink v-if="route.name!=='center'" to="/tasks">任务中心</RouterLink>
 <RouterLink v-if="route.params.id || route.name==='center'" to="/">＋ 新建任务</RouterLink></div></div>
 <p v-if="error" role="alert">{{ error }}</p>
@@ -86,7 +90,9 @@ async function review(decision:string){
 <h2>修改范围</h2>
 <div class="pair"><label>代码仓库<select v-model="selection" :disabled="options.repositories.length===1"><option v-for="(r,i) in options.repositories" :key="r.repoId" :value="i">{{r.repoId}} · {{r.source}}</option></select></label>
 <label>分支<input readonly :value="repo.branch"></label></div>
-<label>文件路径<input required v-model="file" placeholder="src/Greeting.java"></label>
+<label>授权范围<select v-model="scope"><option value="file">单文件</option><option v-if="repo.directory" value="directory">项目目录（多文件）</option></select></label>
+<p v-if="scope==='directory'" class="notice">允许模型查看和编辑整个项目目录，并可新建文件。最多 128 个基准文件，共 2 MiB。</p>
+<label v-else>文件路径<input required v-model="file" placeholder="src/Greeting.java"></label>
 <h2 class="divide">任务要求</h2>
 <label>任务标题（{{titleLength}} / 80）<input required v-model="title" placeholder="简述本次修改"></label>
 <label>修改说明<textarea required maxlength="4000" rows="3" v-model="description"></textarea></label>
@@ -102,13 +108,13 @@ async function review(decision:string){
 <template v-if="task">
 <section class="panel"><strong>{{describe(task.status)}}{{task.reason ? " · "+describe(task.reason) : ""}}</strong>
 <h2>{{task.input.title}}</h2><p>{{task.input.description}}</p><p>{{task.input.acceptanceCriteria}}</p>
-<code>{{task.source}} · {{task.input.repoId}} / {{task.input.branch}} / {{task.input.file}}<br>{{task.sha}}</code>
+<code>{{task.source}} · {{task.input.repoId}} / {{task.input.branch}} / {{task.input.scope==='directory'?'项目目录':task.input.file}}<br>{{task.sha}}</code>
 <p v-if="task.comment">验收意见　{{task.comment}}</p></section>
 <section class="panel"><h2>执行记录 {{reconnecting?'· 正在重连':''}}</h2>
 <div v-for="e in entries" :key="e.seq" class="entry"><time>{{new Date(e.at).toLocaleTimeString()}}</time>{{progressText(e)}}</div></section>
 <section v-if="diff" class="panel"><div class="top"><h2>文件变更</h2><a :href="base+'/tasks/'+task.id+'/diff?download=true'">下载补丁 ↓</a></div>
 <p class="notice">未自动运行测试，请在干净副本中验证补丁。</p>
-<pre><span v-for="(line,i) in diff.split('\n')" :key="i" :class="line.startsWith('+')?'plus':line.startsWith('-')?'minus':''">{{line}}<br></span></pre>
+<FileDiff :preview="diff"/>
 <form v-if="task.actions.includes('review')" @submit.prevent="review('ACCEPT')"><label>验收意见（驳回必填）<textarea maxlength="1000" v-model="comment"></textarea></label>
 <div class="actions"><button class="light" type="button" :disabled="busy||!comment.trim()" @click="review('REJECT')">驳回</button><button :disabled="busy">通过</button></div></form></section>
 </template>

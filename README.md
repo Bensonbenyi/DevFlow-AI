@@ -1,13 +1,13 @@
-# DevFlow AI · I03 逐任务容器隔离
+# DevFlow AI · I04 多文件工具与补丁
 
-在本机选择受信 Git 分支和文件，使用内置 Agent 生成统一补丁。任务、事件和验收意见存入 PostgreSQL。应用不会推送、合并或运行仓库中的程序。
+在本机选择受信 Git 分支和授权范围，使用内置 Agent 生成统一补丁。任务、事件和验收意见存入 PostgreSQL。应用不会推送、合并或运行仓库中的程序。
 
 ## 在当前 Windows 开发机使用
 
 1. 打开根目录 `.env`，把自己的密钥填到 `ZHIPU_API_KEY=` 的等号后面。不要加引号或空格，不要将密钥发到聊天或写入示例文件。系统进程环境中已有同名变量时，非空文件值优先。留空仍可查看工作台和历史，提交按钮停用。
-2. 确认 Docker Desktop 使用 Linux 容器并已启动，首次使用或从 I02 升级请先按下节运行 setup 和 verify。之后在项目根目录 PowerShell 中执行 `.\scripts\restart.ps1`。它只会重启本脚本管理的本项目实例。请避开执行中的任务，重启会把遗留任务记为中断。
+2. 确认 Docker Desktop 使用 Linux 容器并已启动，首次使用或从旧版升级请先按下节运行 setup 和 verify。之后在项目根目录 PowerShell 中执行 `.\scripts\restart.ps1`。它只会重启本脚本管理的本项目实例。请避开执行中的任务，重启会把遗留任务记为中断。
 3. 访问 [本机工作台](http://127.0.0.1:8080/)，使用默认的 `greeting-demo / main / Greeting.java` 和预填要求。**提交会把文件和任务要求发送给智谱，可能产生费用。** 只选择已授权的内容。
-4. [任务中心](http://127.0.0.1:8080/#/tasks) 每 5 秒更新执行名额和排队位置。新建任务请填写 1～80 字标题。系统按入队时间和任务号依次执行，排队不计入 120 秒时限，待验收即释放名额。重启后排队任务继续领取。保存任务号。关闭页面后可以在右上角重新打开，也可用形如 `/#/13` 的链接。下载补丁，按下文验证后再通过或驳回。驳回需要填写原因。重新提交会开启全新会话。
+4. [任务中心](http://127.0.0.1:8080/#/tasks) 每 5 秒更新执行名额和排队位置。新建任务请填写 1～80 字标题。系统按入队时间和任务号依次执行，排队不计入 5 分钟时限，待验收即释放名额。重启后排队任务继续领取。保存任务号。关闭页面后可以在右上角重新打开，也可用形如 `/#/13` 的链接。下载补丁，按下文验证后再通过或驳回。驳回需要填写原因。重新提交会开启全新会话。
 
 ## 新环境搭建和回归
 
@@ -19,7 +19,7 @@
 .\scripts\restart.ps1
 ```
 
-- setup 首次创建 `.env`、随机本机数据库密码文件 `.local/db.env` 和独立示例仓库，初始化 PostgreSQL 17.12。Compose 端口仅映射到 127.0.0.1 的 55437。Flyway 用 flow_migrate 分别迁移 devflow 和 devflow_test，程序只用 flow_app。再次执行不会重建数据。已有卷必须保留配套的 db.env。升级已有 V1 或 V2 数据库时，先确认无任务执行，执行 setup 迁移到 V3，再启动新版 JAR。
+- setup 首次创建 `.env`、随机本机数据库密码文件 `.local/db.env` 和独立示例仓库，初始化 PostgreSQL 17.12。Compose 端口仅映射到 127.0.0.1 的 55437。Flyway 用 flow_migrate 分别迁移 devflow 和 devflow_test，程序只用 flow_app。再次执行不会重建数据。已有卷必须保留配套的 db.env。升级已有 V1～V3 数据库时，先确认无任务执行，执行 setup 迁移到 V4，再启动新版 JAR。
 - verify 执行 `npm ci`、`npm run typecheck`、`npm test`、`npm run build`，再执行 Maven clean verify 和依赖树比对。常规集成测试在 devflow_test 写入合成任务，使用本地裸仓库和模拟模型。不要让其他测试实例同时占用该库。
 - 默认回归包含迁移验收，也可在 setup 后单独运行 `.\scripts\verify-migration.ps1`。脚本为每次运行新建两个随机后缀的临时库，一个从空库安装，另一个先迁移到 V2 并写入已验收的远端任务、事件和补丁，再升级到最新版。MigrationIT 重启服务并重放旧请求，脚本比对历史数据后清理临时库。使用真实 I01 副本的[手工步骤](docs/iterations.md#i02-results)仍可单独运行。
 - 需要前台调试时可单独使用 `.\scripts\start.ps1`，用 Ctrl+C 停止。只允许一个服务实例连接同一业务库。开发时另起 `cd web; npm.cmd run dev`，通过 Vite 代理访问后端。发布包已包含静态页面，无需 Node 服务。
@@ -28,11 +28,21 @@
 
 ### 单任务执行镜像
 
-- `.\scripts\verify.ps1` 自动调用 `.\scripts\build-worker.ps1`。后者也可单独重建本地 `devflow-worker:i03`，需要连接 Microsoft 镜像仓库、Ubuntu 软件源和 Git 源码镜像。首次构建会校验 Git 2.56.1 源码摘要。部署时将镜像和同次构建的 JAR 配套使用。构建和运行默认读取 `application.properties` 中的 `devflow.worker.image`，支持用 `DEVFLOW_WORKER_IMAGE` 指定其他本地标签。控制面启动时检查 Docker 和镜像，并固定解析出的镜像 ID。重建镜像后请在任务排空时重启控制面。
-- 控制面需要使用 Docker CLI，运行前确认 `docker version` 能连接 Linux 引擎。容器禁网、无宿主目录挂载，仅在内存文件系统中处理固定提交的一份文件。任务结束后先确认容器已删除，再释放名额。引擎不可用时恢复原 Docker 上下文，控制面会重试清理。
+- `.\scripts\verify.ps1` 自动调用 `.\scripts\build-worker.ps1`。后者也可单独重建本地 `devflow-worker:i04`，需要连接 Microsoft 镜像仓库、Ubuntu 软件源和 Git 源码镜像。首次构建会校验 Git 2.56.1 源码摘要。部署时将镜像和同次构建的 JAR 配套使用。构建和运行默认读取 `application.properties` 中的 `devflow.worker.image`，支持用 `DEVFLOW_WORKER_IMAGE` 指定其他本地标签。控制面启动时检查 Docker 和镜像，并固定解析出的镜像 ID。重建镜像后请在任务排空时重启控制面。
+- 控制面需要使用 Docker CLI，运行前确认 `docker version` 能连接 Linux 引擎。容器禁网、无宿主目录挂载，仅在内存文件系统中处理固定提交的授权文件。任务结束后先确认容器已删除，再释放名额。引擎不可用时恢复原 Docker 上下文，控制面会重试清理。
 - 用 `docker ps -a --filter label=devflow.instance=local` 查询当前实例。多个独立数据库共用引擎时给每套服务设置唯一、重启后不变的 `DEVFLOW_INSTANCE`，限 1～40 位小写字母、数字或连字符。同一业务库只运行一个控制面。实例名非法或镜像不可用时应用启动失败，日志分别提示 `INVALID_INSTANCE` 或 `WORKER_IMAGE_UNAVAILABLE`。
 - 超时后并行清理容器和写入停止状态。数据库暂时不可用时每两秒重试，持续重试每分钟记录一次。若日志提示结算中止，请核对数据库名额和任务代次，修复异常后重启恢复。不要手工释放仍有容器的名额。
 - 默认回归只使用本地仓库和替身模型。真实 GitHub 临时分支测试会修改远端引用，单独启用的命令与范围见 [I03 验收](docs/iterations.md#i03-results)。
+
+### 多文件任务
+
+1. 在新建页选择 `greeting-demo`，把授权范围切换到“项目目录（多文件）”。自定义 `DEVFLOW_LOCAL` 默认只开放单文件。仅当整个项目都允许发给模型时，在 `.env` 设置 `DEVFLOW_LOCAL_DIRECTORY=true` 后重启。设为 `false` 可关闭演示仓库的目录权限。云端仓库仍仅支持单文件。
+2. 示例要求可填写“搜索 hello，读取 Greeting.java，用 replace_text 修复空白用户名。用 create_file 新增独立 GreetingTest.java，在 main 中用 Java 断言覆盖四种输入。保留 Check.java。”单次任务最多调用模型 12 次，不执行仓库命令。
+3. 预览中点击文件名可折叠或展开。下载后在独立副本按下文验证，编译时加上 `GreetingTest.java`，另运行 `java -ea GreetingTest`。以实际补丁中的测试类为准。
+
+目录模式以预置仓库根目录为边界，适用于小型 UTF-8 文本项目。基准最多 128 个文件、合计 2 MiB，单文件最多 32 KiB。路径沿用单文件安全规则，额外支持各层 `.gitignore`。遇到其他隐藏路径、链接、子模块、敏感内容或超限文件会拒绝快照。仅排除基准规则忽略的未跟踪文件。补丁最多 1 MiB，整份通过检查后才发布。
+
+`GET /api/v1/options` 的仓库项中 `directory=true` 表示已授权。创建目录任务传 `scope=directory` 并省略 `file`。缺省或 `scope=file` 时必须提供 `file`。使用 `GET /api/v1/tasks/{id}/diff?format=json` 获取统一补丁和逐文件增删统计，原纯文本与下载链接保持可用。
 
 ### 队列接口
 

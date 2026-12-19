@@ -11,8 +11,15 @@ import java.util.concurrent.*;
 final class GitProcess {
     /** 以参数数组调用 Git，隔离环境变量并限制输出和执行时间。 */
     static String git(Path dir,String... args) throws Exception {
+        return run(dir,null,args);
+    }
+
+    /** 仅为 check-ignore 提供有界的路径列表，退出码 1 表示没有匹配项。 */
+    static String run(Path dir,String paths,String... args)throws Exception{
         List<String> cmd=new ArrayList<>(List.of("git","--literal-pathspecs","-c","protocol.allow=never",
             "-c","core.autocrlf=false","-c","http.followRedirects=false","-c","http.sslVerify=true","-c","credential.helper="));
+        // check-ignore 不支持 literal 魔法标志。路径已按白名单校验并经 NUL 分隔的标准输入传递。
+        if(paths!=null)cmd.remove("--literal-pathspecs");
         cmd.addAll(List.of(args));
         var pb=new ProcessBuilder(cmd).directory(dir.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
         var env=pb.environment();
@@ -31,11 +38,19 @@ final class GitProcess {
             env.put("GIT_SSH_COMMAND",ssh);
         }
         Process proc=pb.start();
-        proc.getOutputStream().close();
+
         try(var threads=Executors.newVirtualThreadPerTaskExecutor()){
-            Future<byte[]> output=threads.submit(()->proc.getInputStream().readNBytes(1048577));
+            Future<byte[]> output=threads.submit(()->{
+                var input=proc.getInputStream();
+                byte[] data=input.readNBytes(1048577);
+                if(data.length>1048576)input.transferTo(OutputStream.nullOutputStream());
+                return data;
+            });
             try {
-                if(!proc.waitFor(30,TimeUnit.SECONDS) || proc.exitValue()!=0) throw new IOException("git failed");
+                try(var stdin=proc.getOutputStream()){
+                    if(paths!=null)stdin.write(paths.getBytes(StandardCharsets.UTF_8));
+                }
+                if(!proc.waitFor(30,TimeUnit.SECONDS) || (proc.exitValue()!=0&&(paths==null||proc.exitValue()!=1))) throw new IOException("git failed");
                 byte[] bytes=output.get(2,TimeUnit.SECONDS);
                 Failure.require(bytes.length<=1048576,"DIFF_BLOCKED");
                 return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();

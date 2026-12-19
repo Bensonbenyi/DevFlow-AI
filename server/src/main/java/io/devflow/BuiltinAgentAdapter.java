@@ -1,4 +1,4 @@
-/** 执行单文件工具循环并限制调用预算和读写范围。 */
+/** 执行受限文件工具循环并限制调用预算和读写范围。 */
 package io.devflow;
 
 import java.time.*;
@@ -14,16 +14,22 @@ interface AgentAdapter {
 
 @Component
 class BuiltinAgentAdapter implements AgentAdapter {
+    static final java.util.Set<String> SINGLE=java.util.Set.of("read_file","replace_text","finish");
+    static final java.util.Set<String> DIRECTORY=java.util.Set.of("read_file","replace_text","finish","list_files","search","create_file");
     final ModelClient model;
     /** 注入每次执行使用的模型客户端。 */
     BuiltinAgentAdapter(ModelClient model){this.model=model;}
     /** 为本次执行创建独立会话。 */
     public Mono<Void> run(Job j,ToolSession workspace,Function<ModelCall,Mono<Void>> events){
-        return Mono.defer(()->round(model.open(j.input()),workspace,events,1,""));
+        var allowed=j.input().directory()?DIRECTORY:SINGLE;
+        return Mono.defer(()->round(model.open(j.input()),action->{
+            Failure.require(allowed.contains(action.name()),"TOOL_DENIED");
+            return workspace.act(action);
+        },events,1,""));
     }
     /** 每轮仅执行一个完整动作，记录脱敏结果并检查剩余调用次数。 */
     Mono<Void> round(Session session,ToolSession workspace,Function<ModelCall,Mono<Void>> events,int step,String result){
-        if(step>8)return Mono.error(new Failure("STEP_LIMIT"));
+        if(step>Worker.MAX_STEPS)return Mono.error(new Failure("STEP_LIMIT"));
         return events.apply(ModelCall.started(step)).then(Mono.defer(()->{
             long start=System.nanoTime();
             return Mono.defer(()->session.next(result)).timeout(Duration.ofSeconds(60))

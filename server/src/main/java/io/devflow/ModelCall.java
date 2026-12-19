@@ -12,7 +12,7 @@ record ModelCall(int step,String outcome,String reportedModel,Integer totalToken
         String model=action==null?null:action.model();
         if(model!=null&&(!model.matches("(?i)glm-[a-z0-9._-]{1,64}")||Command.SECRET.matcher(model).find()))model=null;
         String tool=action==null?null:action.name();
-        if(tool!=null&&!java.util.Set.of("read_file","replace_text","finish").contains(tool))tool="unknown";
+        if(tool!=null&&!BuiltinAgentAdapter.DIRECTORY.contains(tool))tool="unknown";
         return new ModelCall(step,outcome,model,action==null?null:action.tokens(),tool,
             (System.nanoTime()-start)/1_000_000);
     }

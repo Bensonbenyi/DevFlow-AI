@@ -1,4 +1,4 @@
-/** 单文件工具契约，生产环境通过容器管道执行。 */
+/** 受限文件工具契约，生产环境通过容器管道执行。 */
 package io.devflow;
 
 interface ToolSession {

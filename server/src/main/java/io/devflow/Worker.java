@@ -11,6 +11,7 @@ final class Worker {
     static final JsonMapper JSON=JsonMapper.builder()
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
         .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).build();
+    static final int MAX_STEPS=12;
     static final int LIMIT=512*1024;
     static final Set<String> ERRORS=Set.of("TOOL_DENIED","SENSITIVE_CONTENT","DIFF_BLOCKED",
         "NO_CHANGES","PREPARE_FAILED","ARTIFACT_FAILED","AGENT_FAILED");
@@ -56,7 +57,7 @@ final class Worker {
         }
     }
 
-    /** 按准备、最多八次动作、一次收集的顺序执行，异常时丢弃诊断原文。 */
+    /** 按准备、最多十二次动作、一次收集的顺序执行，异常时丢弃诊断原文。 */
     public static void main(String[] args)throws Exception{
         var pipe=new Channel(Long.parseLong(args[0]),Integer.parseInt(args[1]),
             new BufferedInputStream(System.in),System.out);
@@ -66,10 +67,22 @@ final class Worker {
             var init=pipe.receive();
             Failure.require("prepare".equals(init.get("type").asString()),"PREPARE_FAILED");
             var data=init.get("payload");
-            FileTools.fields(data,"file","text");
-            tools.prepare(data.get("file").asString(),data.get("text").asString());
+            Failure.require(data.path("count").isInt()&&data.path("directory").isBoolean(),"PREPARE_FAILED");
+            int count=data.get("count").asInt();
+            Failure.require(count>0&&count<=128,"PREPARE_FAILED");
             pipe.send("prepare","OK");
-            for(int step=1;step<=8;step++){
+            var baseline=new LinkedHashMap<String,String>();
+            for(int i=0;i<count;i++){
+                var frame=pipe.receive();
+                var entry=frame.get("payload");
+                FileTools.fields(entry,"file","text");
+                String text=entry.get("text").asString();
+                Failure.require(frame.get("type").asString().equals("file")&&text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=32768
+                    &&baseline.put(entry.get("file").asString(),text)==null,"PREPARE_FAILED");
+                if(i==count-1)tools.prepare(baseline,data.get("directory").asBoolean());
+                pipe.send("file","OK");
+            }
+            for(int step=1;step<=MAX_STEPS;step++){
                 var frame=pipe.receive();
                 var action=frame.get("payload");
                 Failure.require("action".equals(frame.get("type").asString())&&action.size()==2
@@ -78,7 +91,11 @@ final class Worker {
                 pipe.send("action",tools.act(new Action(name,action.get("args"),null,null)));
                 if(name.equals("finish")){
                     Failure.require("collect".equals(pipe.receive().get("type").asString()),"ARTIFACT_FAILED");
-                    pipe.send("collect",tools.collect());
+                    // 编码后分帧，避免 JSON 转义膨胀或拆断 UTF-8 字符。
+                    String encoded=Base64.getEncoder().encodeToString(tools.collect().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    for(int i=0;i<encoded.length();i+=262144)
+                        pipe.send("collect",encoded.substring(i,Math.min(i+262144,encoded.length())));
+                    pipe.send("collect","");
                     return;
                 }
             }

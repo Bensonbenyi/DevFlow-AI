@@ -22,12 +22,12 @@ function Update-FixtureDb($name,$target){
   }
 }
 
-# 对旧任务列、事件和补丁做相等性比对，新版本新增的四列单独验证。
+# 对旧任务列、事件和补丁做相等性比对，忽略新版新增的任务和产物字段。
 function Get-FixtureSnapshot {
   $sql=@"
-select (to_jsonb(t)-'title'-'queued_at'-'started_at'-'finished_at')::text,
+select (to_jsonb(t)-'title'-'queued_at'-'started_at'-'finished_at'-'scope')::text,
        (select jsonb_agg(e order by seq) from task_events e where task_id=t.id),
-       (select to_jsonb(a) from task_artifacts a where task_id=t.id)
+       (select to_jsonb(a)-'file_stats' from task_artifacts a where task_id=t.id)
 from tasks t order by t.id
 "@
   Invoke-FixtureDb psql -U flow_migrate -d $copy -At -v ON_ERROR_STOP=1 -c $sql

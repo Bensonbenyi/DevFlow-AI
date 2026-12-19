@@ -164,3 +164,37 @@ Remove-Item Env:MAVEN_ARGS
 **阻塞与泄漏检查**　加载 `scripts/env.ps1` 后运行 `.\mvnw.cmd -B -ntp -f server/pom.xml verify "-DfullDeadline=true" "-DpublicGit=true"`。IsolationIT 用 Docker pause 暂停独立容器，让正式 Agent 的文件读取阻塞，同时挂起停止事务回执。完整等待 120 秒后验证管道退出、容器消失、写库恢复前未结算，恢复后仅按 TIMEOUT 结算一次。本轮 #206 真实只读抓取成功。复测结束后 Docker 无任务容器，测试库无占用名额或排队任务。日常回归用同一代码路径，预设任务已执行 112 秒。
 
 FlowIT 运行期间曾出现一次 Netty ByteBuf 泄漏告警，创建栈未定位到具体请求。将只检查 HTTP 状态的用例改为同时消费并核对响应体。使用 `.\mvnw.cmd -B -ntp -f server/pom.xml test "-Dtest=FlowIT" "-Dio.netty.leakDetection.level=paranoid"` 复跑 4 项测试均通过，未复现告警。该次复测不能单独证明原告警的根因。未进行 2 核 4 GB 整机压测。
+
+<a id="i04-results"></a>
+
+## 2026-12-19 · I04 多文件工具与补丁
+
+**交付**　默认单文件，目录模式需显式选择且服务端授权。内置演示库允许目录，自定义本地仓库需设置 `DEVFLOW_LOCAL_DIRECTORY=true`，云端保留单文件。创建和领取时检查授权，控制面与容器各限制 12 轮，领取至检查共 300 秒。基准限制为 128 个普通 UTF-8 文件、合计 2 MiB、每个 32 KiB。容器逐文件接收，补丁分帧传回。V4 保留历史任务范围，新增文件统计，网页按路径折叠和下载。
+
+**AC13 改码**　本机 `greeting-demo/main` 固定在 `833863724c13f70be781df658b2431a74435b307`。业务库 #4 由 builtin 在禁网容器中改码。控制面请求智谱 glm-5.3-flash，强制思考，6 轮均报告该模型，依次为 `list_files → search → read_file → replace_text → create_file → finish`，合计 8,626 tokens，领取到结算 26.19 秒。页面显示 Greeting.java +5、GreetingTest.java +23，实测可单独折叠，事件、页面与补丁未见思考正文。
+
+从 `GET /api/v1/tasks/4/diff?download=true` 下载 1,997 字节，SHA-256 与库内一致，为 `c6ffbf8d06b52bd7585b1f1665d5fab9b2b01b92272d3bd70611a70a45acf32a`。在开发机另行验证，先检查补丁内容。以下路径为本机留存，重跑时使用新目录。
+
+```powershell
+git clone --no-local -c core.autocrlf=false .local/greeting-demo .local/i04-verify4
+Push-Location .local/i04-verify4
+git switch --detach 833863724c13f70be781df658b2431a74435b307
+git apply --check ../i04-4.patch
+git apply ../i04-4.patch
+javac -encoding UTF-8 Greeting.java Check.java GreetingTest.java
+java -ea GreetingTest
+java -ea Check
+Pop-Location
+```
+
+输出 `All tests passed!`、`4 checks passed`，覆盖 null、空串、纯空格和 Alice。示例补丁注释误写了 javac -ea，实际只给 java 加 -ea，已在网页验收意见注明并确认 #4 进入 ACCEPTED。未改动源仓库，平台未执行仓库命令。此前 #2 第五轮 create_file 参数或范围被拒，未保存原始参数。#3 发现 check-ignore 不兼容 --literal-pathspecs，改为仅此命令使用已校验的 NUL 分隔路径输入，两个失败任务均无产物。
+
+**AC15 与兼容性**　DirectoryTest 用替身模拟非唯一匹配，重读确认原文不变后修正并新建测试。FlowIT 验证越界 TOOL_DENIED、连续 12 次读取 STEP_LIMIT、缺文件和双范围各 400、云端目录 403。旧单文件工具拒绝额外路径和新建。AgentTest 用本机 HTTP 流验证分片聚合、强制思考、关联 ID 和思考上下文，截断、纯文本、多调用和非法 JSON 不产生动作，401 映射 AGENT_FAILED 且工具调用为零。
+
+**AC10**　FlowIT 在独立临时 Git 副本提交 A、暂存删除 B、修改 C、新增未跟踪的 `测试 Test.java`，同时写入基准忽略的 build/log。测试库 #227，基准 `4af06e91315e879c67871614b75ebed1394a99b4`。真实 HTTP 预览和下载均包含四处变化，忽略项未出现。在另一干净副本执行 git apply --check 和实际应用，逐项核对内容和删除结果。额外启动测试库服务的命令被自动审批拦截，改用测试库保存的 #227 补丁与统计只读回放 Vue 构建产物，浏览器显示四项增删数依次为 +1/−1、+0/−1、+1/−1、+1/−0。另有 #239 从目录请求经替身模型与真实容器生成两个文件的补丁并通过幂等重放。
+
+**回归与资源**　执行 `.\scripts\setup.ps1` 从 V3 升至 V4。独立 PowerShell 进程设置 `$env:JAVA_TOOL_OPTIONS='-DpublicGit=true'` 后运行 `.\scripts\verify.ps1`，退出 0。类型检查、3 项 Vitest、前端构建、镜像、19 项单测、13 项集成测试和 163 项依赖核对通过。含空库安装、V2 历史迁移、#243 真实 GitHub 只读抓取、容器链接拦截、12 轮和超过 512 KiB 的分帧回传。未启用另行推送临时分支的 CloudIsolationIT。运行 `.\scripts\restart.ps1` 后确认旧任务 #1 的统计可读、#4 仍已通过。
+
+单台 Windows 开发机，Docker 可见 12 CPU、约 7.6 GiB，D 盘可用约 866 GiB。隔离探针采样 memory.peak 46,768,128 字节、pids.peak 19，oom_kill 为 0。#230～#240 含失败的 11 个替身任务从领取到结束 P95 为 2.04 秒，最多占 1 个名额。结束时测试库无等待或执行任务，Docker 无任务容器。未做 2 核 4 GB 压测，超时回归预置已执行 292 秒。开发会话用量未知，未发生上下文压缩。
+
+**后续**　I04 五项验收均已完成。下轮按 [I05](plans/I05-sse.md) 处理 AC05、AC11 的 SSE 补发、慢连接和日志截断。关联重做仍留给 I08。
