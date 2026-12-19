@@ -13,6 +13,7 @@ a,.green,.identity,i,small{color:var(--accent);text-decoration:none;font-style:n
 .brand{font-size:21px;font-weight:750;color:#172f38;gap:5px;letter-spacing:-.6px}
 b{font-size:23px;line-height:34px;text-align:center;color:white;background:var(--accent);border-radius:10px;width:34px;margin-right:6px}
 main{padding:38px 0 64px}
+.links{display:flex;gap:16px;flex-wrap:wrap}
 .top{justify-content:space-between;margin-bottom:24px}
 small{letter-spacing:1.7px;font-weight:650}
 h1{font-size:30px;margin-top:4px}

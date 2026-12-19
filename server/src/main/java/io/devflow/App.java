@@ -52,7 +52,11 @@ class Failure extends RuntimeException {
 }
 
 record Command(String requestId,String repoId,String branch,String file,String description,
-               String acceptanceCriteria,String agent) {
+               String acceptanceCriteria,String agent,String title) {
+    /** 兼容未指定标题的单文件请求。 */
+    Command(String requestId,String repoId,String branch,String file,String description,String criteria,String agent){
+        this(requestId,repoId,branch,file,description,criteria,agent,null);
+    }
     static final Pattern SECRET=Pattern.compile("(?i)-----BEGIN [^-]*PRIVATE KEY|(?:password|passwd|secret|token|api[_-]?key)[\"']?\\s*[:=]\\s*[^\\s]{4,}|(?:sk-|gh[pousr]_|github_pat_|AKIA)[a-zA-Z0-9_-]{12,}|[a-f0-9]{32}\\.[a-zA-Z0-9]{12,}|https?://[^/\\s]+@");
     /** 拒绝二进制标志和可识别的凭据片段。 */
     static void safe(String s){
@@ -71,11 +75,15 @@ record Command(String requestId,String repoId,String branch,String file,String d
             Failure.require(!part.isBlank() && !part.startsWith(".") && !part.endsWith(".") && !part.endsWith(" ")
                 && !part.matches("(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])([.].*)?"),"INVALID_PATH");
         safe(description); safe(acceptanceCriteria);
-        return new Command(requestId,repoId,branch,file,description.strip(),acceptanceCriteria.strip(),"builtin");
+        String body=description.strip();
+        String name=title==null?body.substring(0,body.offsetByCodePoints(0,Math.min(80,body.codePointCount(0,body.length())))):title.strip();
+        Failure.require(!name.isBlank() && name.codePointCount(0,name.length())<=80,"INVALID_TITLE");
+        safe(name);
+        return new Command(requestId,repoId,branch,file,body,acceptanceCriteria.strip(),"builtin",name);
     }
 }
 record Job(long id,int attempt,Command input,String source,String sha,String status,String phase,
-           long version,long seq,java.time.Instant createdAt,String reason,String reviewer,String comment) {
+           long version,long seq,java.time.Instant createdAt,java.time.Instant startedAt,String reason,String reviewer,String comment) {
     /** STOPPING 尚未清理完工作区，只有明确完成结算才能结束事件流或等待。 */
     boolean settled(){
         return switch(status){

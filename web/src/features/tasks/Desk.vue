@@ -4,12 +4,15 @@ import {computed,ref,watch} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {api,base,type Task,type Options} from '../../api'
 import {describe,progressText} from './progress'
+import TaskCenter from './TaskCenter.vue'
 import {useTaskEvents} from './useTaskEvents'
 const route=useRoute(), router=useRouter()
 const options=ref<Options>(), selection=ref(0), lookup=ref(''), error=ref(''), busy=ref(false)
 const repo=computed(()=>options.value?.repositories[selection.value])
 const task=ref<Task>(), diff=ref(''), comment=ref('')
+const title=ref("修复空白用户名的问候语")
 const file=ref('Greeting.java'), description=ref('为空白用户名返回访客问候，保留方法签名')
+const titleLength=computed(()=>Array.from(title.value.trim()).length)
 const criteria=ref('null、空串和纯空格返回 Hello, guest!，Alice 返回 Hello, Alice!')
 const {entries,connect,close,reconnecting}=useTaskEvents()
 // 将请求失败显示在当前页面，保留表单输入。
@@ -18,9 +21,9 @@ api<Options>('/options').then(o=>options.value=o).catch(fail)
 let last='', requestId=''
 /** 重试相同输入时复用请求号，提交成功后才清除。 */
 async function submit(){
-  if(!repo.value)return
+  if(!repo.value||busy.value||!title.value.trim())return
   const {repoId,branch}=repo.value
-  const form={repoId,branch,file:file.value,description:description.value,acceptanceCriteria:criteria.value}
+  const form={title:title.value.trim(),repoId,branch,file:file.value,description:description.value,acceptanceCriteria:criteria.value}
   if(last!==JSON.stringify(form)){last=JSON.stringify(form);requestId=crypto.randomUUID()}
   busy.value=true;error.value=''
   try{
@@ -33,9 +36,9 @@ async function submit(){
 async function load(id:string,listen=true){
   try{
     const result=await api<Task>('/tasks/'+id)
-    if(route.params.id!==id)return
+    if(route.params.id!==id || (task.value && task.value.version>result.version))return
     task.value=result
-    if(listen)connect(id,()=>{if(['RUNNING','STOPPING'].includes(task.value?.status??''))void load(id,false)})
+    if(listen)connect(id,()=>{if(['QUEUED','RUNNING','STOPPING'].includes(task.value?.status??''))void load(id,false)})
     if(result.actions.includes('download')){
       const patch=await api<string>('/tasks/'+id+'/diff')
       if(route.params.id===id)diff.value=patch
@@ -50,6 +53,10 @@ function onTaskChange(id:string|string[]|undefined){
     else error.value='请输入数字任务号'
   }
 }
+// 运行和停止事件到达时立即刷新详情，完成事件仍由流结束回调处理。
+watch(()=>entries.value.at(-1),event=>{
+  if(task.value && ['QUEUED','RUNNING'].includes(task.value.status) && event?.type==='status' && /^(RUNNING|STOPPING)/.test(event.message))void load(event.taskId,false)
+})
 watch(()=>route.params.id,onTaskChange,{immediate:true})
 /** 提交一次验收决定并重新加载完整历史。 */
 async function review(decision:string){
@@ -67,19 +74,22 @@ async function review(decision:string){
 <form @submit.prevent="router.push('/'+lookup)"><input aria-label="任务号" required pattern="[0-9]+" placeholder="输入任务号" v-model="lookup"><button class="light">打开</button></form>
 <span class="identity">●　{{ options?.user||'local' }}</span></nav></header>
 <main>
-<div class="top"><div><small>WORKSPACE　/　单文件任务</small><h1>{{route.params.id?'任务 #'+route.params.id:'新建代码任务'}}</h1></div>
-<RouterLink v-if="route.params.id" to="/">＋ 新建任务</RouterLink></div>
+<div class="top"><div><small>WORKSPACE　/　单文件任务</small><h1>{{route.name==='center'?'任务中心':route.params.id?'任务 #'+route.params.id:'新建代码任务'}}</h1></div>
+<div class="links"><RouterLink v-if="route.name!=='center'" to="/tasks">任务中心</RouterLink>
+<RouterLink v-if="route.params.id || route.name==='center'" to="/">＋ 新建任务</RouterLink></div></div>
 <p v-if="error" role="alert">{{ error }}</p>
-<div v-if="!route.params.id && options && repo" class="grid">
+<TaskCenter v-if="route.name==='center'"/>
+<div v-else-if="!route.params.id && options && repo" class="grid">
 <form class="panel" @submit.prevent="submit">
 <h2>修改范围</h2>
 <div class="pair"><label>代码仓库<select v-model="selection" :disabled="options.repositories.length===1"><option v-for="(r,i) in options.repositories" :key="r.repoId" :value="i">{{r.repoId}} · {{r.source}}</option></select></label>
 <label>分支<input readonly :value="repo.branch"></label></div>
 <label>文件路径<input required v-model="file" placeholder="src/Greeting.java"></label>
 <h2 class="divide">任务要求</h2>
+<label>任务标题（{{titleLength}} / 80）<input required v-model="title" placeholder="简述本次修改"></label>
 <label>修改说明<textarea required maxlength="4000" rows="3" v-model="description"></textarea></label>
 <label>验收条件（最多 1,000 字）<textarea required maxlength="1000" rows="3" v-model="criteria"></textarea></label>
-<div class="actions"><button :disabled="busy||!options.configured">{{busy?'提交中…':'提交任务　→'}}</button></div>
+<div class="actions"><button :disabled="busy||!options.configured||!title.trim()||titleLength>80">{{busy?'提交中…':'提交任务　→'}}</button></div>
 </form>
 <aside><section class="panel"><h2>执行配置</h2>
 <dl><dt>Agent</dt><dd>{{options.agent}}</dd><dt>模型</dt><dd>{{options.model}}</dd><dt>思考模式</dt><dd class="green">● 已开启</dd></dl>
@@ -88,7 +98,7 @@ async function review(decision:string){
 </div>
 <template v-if="task">
 <section class="panel"><strong>{{describe(task.status)}}{{task.reason ? " · "+describe(task.reason) : ""}}</strong>
-<h2>{{task.input.description}}</h2><p>{{task.input.acceptanceCriteria}}</p>
+<h2>{{task.input.title}}</h2><p>{{task.input.description}}</p><p>{{task.input.acceptanceCriteria}}</p>
 <code>{{task.source}} · {{task.input.repoId}} / {{task.input.branch}} / {{task.input.file}}<br>{{task.sha}}</code>
 <p v-if="task.comment">验收意见　{{task.comment}}</p></section>
 <section class="panel"><h2>执行记录 {{reconnecting?'· 正在重连':''}}</h2>

@@ -2,7 +2,7 @@
 import type {Progress} from '../../api'
 
 const labels:Record<string,string>={
-  RUNNING:'执行中',STOPPING:'正在停止并清理工作区',PENDING_REVIEW:'待验收',
+  QUEUED:'排队中',PREPARE:'准备环境',RUNNING:'执行中',STOPPING:'正在停止并清理工作区',PENDING_REVIEW:'待验收',
   ACCEPTED:'已通过',REJECTED:'已驳回',FAILED:'执行失败',EDIT:'编辑文件',CHECK:'检查补丁',
   TIMEOUT:'执行超时',TOOL_DENIED:'工具调用超出授权范围或参数不合法',
   STEP_LIMIT:'已达到 8 轮调用上限，请缩小任务范围',NO_CHANGES:'未产生文件改动',

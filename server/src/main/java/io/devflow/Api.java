@@ -38,17 +38,20 @@ class Api {
                 default -> List.of();
             });}
     }
-    /** 优先重放已有请求，首次提交再解析分支并尝试占位。 */
+    /** 按页读取任务中心及全局名额。 */
+    @GetMapping("/tasks")
+    Mono<Store.Page> list(@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="10") int size){
+        return store.list(page,size);
+    }
+    /** 优先重放已有请求，首次提交才解析分支并入队。 */
     @PostMapping("/tasks")
     Mono<ResponseEntity<View>> create(@RequestBody Command input){
         Command c=input.validate();
-        Repo repo=repos.allowed(c);
         return store.replay(c).switchIfEmpty(Mono.defer(()->{
+            Repo repo=repos.allowed(c);
             if(!runner.ready) return Mono.error(new Failure(503,"RECOVERING"));
             if(!model.ready()) return Mono.error(new Failure(503,"KEY_REQUIRED"));
-            return store.active().hasElement().flatMap(busy->busy?
-                store.replay(c).switchIfEmpty(Mono.error(new Failure(409,"BUSY"))):
-                repos.resolve(c).flatMap(sha->store.create(c,repo.source(),sha)));
+            return repos.resolve(c).flatMap(sha->store.create(c,repo.source(),sha));
         })).map(result->ResponseEntity.status(result.fresh()?201:200).body(new View(result.job())));
     }
     /** 按本机身份查询任务快照。 */
@@ -119,7 +122,8 @@ class Api {
                 f.getMessage(),e.getClass().getName(),root.getClass().getName());
         }
         String message=switch(f.getMessage()){
-            case "BUSY" -> "已有任务执行中，请稍后重试";
+            case "INVALID_TITLE" -> "标题须为 1 到 80 字";
+            case "REQUEST_CONFLICT" -> "该请求号已用于其他任务内容";
             case "FETCH_FAILED" -> "无法读取指定仓库或分支";
             case "KEY_REQUIRED" -> "请配置 ZHIPU_API_KEY 后重启服务";
             case "STATE_CONFLICT" -> "任务状态已变化，请刷新";

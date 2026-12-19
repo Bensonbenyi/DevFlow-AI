@@ -28,7 +28,17 @@ class FlowIT {
     @org.springframework.boot.test.context.TestConfiguration
     static class Fakes {
         // 用测试信号控制结束时间，避免慢机器上抢占名额的断言依赖固定延迟。
-        final Sinks.One<Void> allowEdit=Sinks.one();
+        final Sinks.One<Void> allowEdit=Sinks.one(),second=Sinks.one(),third=Sinks.one();
+        volatile boolean pause;
+        final AtomicInteger starts=new AtomicInteger();
+        /** 暂停自动领取，便于在真实数据库独立验证领取事务回滚。 */
+        @Bean @Primary Store controlled(org.springframework.r2dbc.core.DatabaseClient db,
+                                       org.springframework.transaction.reactive.TransactionalOperator tx){
+            return new Store(db,tx){
+                /** 测试手动领取时不让轮询器竞抢。 */
+                @Override Mono<Job> claim(){return pause?Mono.empty():super.claim();}
+            };
+        }
         /** 把测试远端映射为独立的临时裸仓库。 */
         @Bean @Primary Repositories fixture(){
             return new Repositories("target/fixture","https://example.invalid/demo.git","main"){
@@ -42,6 +52,7 @@ class FlowIT {
         /** 按输入模拟正常改码与可控异常。 */
         @Bean @Primary ModelClient mockModel(){
             return input->{
+                if(input.description().equals("fix"))starts.incrementAndGet();
                 AtomicInteger step=new AtomicInteger();
                 return result->{
                     int n=step.incrementAndGet();
@@ -52,7 +63,12 @@ class FlowIT {
                         if(input.file().equals("README") && result.strip().equals("Hello World!"))
                             return Mono.just(action("replace_text","{\"old\":\"Hello World!\",\"new\":\"Hello, World!\"}"));
                         if(!result.contains(" + name + "))return Mono.error(new Failure("NOT_A"));
-                        Mono<Void> gate=input.description().equals("fix")?allowEdit.asMono():Mono.empty();
+                        Mono<Void> gate=switch(input.description()){
+                            case "fix" -> allowEdit.asMono();
+                            case "second" -> second.asMono();
+                            case "third" -> third.asMono();
+                            default -> Mono.empty();
+                        };
                         return gate.thenReturn(action("replace_text",
                             "{\"old\":\" + name + \",\"new\":\" + (name == null || name.isBlank() ? \\\"guest\\\" : name) + \"}"));
                     }
@@ -84,6 +100,22 @@ class FlowIT {
         return Flux.interval(Duration.ofMillis(100)).concatMap(n->store.get(id))
             .filter(Job::settled).next().block(Duration.ofSeconds(20));
     }
+    /** 等待数据库确认运行并检查唯一名额的归属。 */
+    void awaitRunning(long id){
+        Flux.interval(Duration.ofMillis(50)).concatMap(i->store.get(id)).filter(j->j.status().equals("RUNNING"))
+            .next().block(Duration.ofSeconds(5));
+        assertEquals(id,store.active().block().id());
+    }
+    /** 按数据库时间断言先释放后领取，且两次状态变更间隔不超过三秒。 */
+    void checkHandoff(long previous,long next){
+        awaitRunning(next);
+        long delay=store.db.sql("""
+            select floor(extract(epoch from (b.started_at-a.finished_at))*1000)::bigint as ms
+            from tasks a,tasks b where a.id=:a and b.id=:b
+            """).bind("a",previous).bind("b",next).map(r->r.get("ms",Long.class)).one().block();
+        System.out.println("FIFO "+previous+" -> "+next+" delay="+delay+"ms");
+        assertTrue(delay>=0 && delay<=3000);
+    }
     /** 清理本次测试隔离的 Git 文件。 */
     @AfterEach void clearFixture(){Runner.cleanup(repos.root).block(Duration.ofSeconds(10));}
     /** 验证版本固定、并发、事务、回放、补丁与验收。 */
@@ -103,12 +135,19 @@ class FlowIT {
         Files.writeString(file,"dirty");
         for(int i=0;!runner.ready&&i<100;i++) Thread.sleep(100);
         assertTrue(runner.ready);
-        var rollback=command("rollback");
+        var rollback=command("rollback").validate();
         StepVerifier.create(store.create(rollback,"LOCAL",sha).flatMap(created->store.events(created.job().id(),0).single())
             .then(Mono.error(new IllegalStateException())).as(store.tx::transactional))
             .expectError(IllegalStateException.class).verify();
         StepVerifier.create(store.replay(rollback)).verifyComplete();
         var c=command("fix");
+        long before=store.list(1,1).block().total();
+        post("",new Command("bad","greeting-demo","main","Greeting.java","x",null,null)).expectStatus().isBadRequest();
+        for(String title:List.of("  ","字".repeat(81)))
+            post("",new Command("bad","greeting-demo","main","Greeting.java","x","a",null,title)).expectStatus().isBadRequest();
+        post("",new Command("bad","cloud","main","Greeting.java","x","a","unknown")).expectStatus().isBadRequest();
+        post("",new Command("bad","https://host/repo","main","Greeting.java","x","a",null)).expectStatus().isForbidden();
+        fakes.pause=true;
         var override=GlmClient.JSON.valueToTree(c);
         ((tools.jackson.databind.node.ObjectNode)override).put("thinking",false);
         post("",override).expectStatus().isBadRequest();
@@ -119,12 +158,46 @@ class FlowIT {
         assertEquals(List.of(200,201),duplicates.stream().map(r->r.getStatus().value()).sorted().toList());
         assertEquals(duplicates.getFirst().getResponseBody().id(),duplicates.getLast().getResponseBody().id());
         long id=Long.parseLong(duplicates.getFirst().getResponseBody().id());
+        assertEquals(before+1,store.list(1,1).block().total());
+        // 在占位和运行事件已写入、尚未提交时注入故障。
+        var broken=new Store(store.db,store.tx){
+            /** 让领取事务在最后一次写入后失败。 */
+            @Override Mono<Void> event(Job j,String type,String message){
+                return super.event(j,type,message).then(Mono.error(new IllegalStateException("rollback")));
+            }
+        };
+        StepVerifier.create(broken.claim()).expectError(IllegalStateException.class).verify();
+        assertTrue(store.active().blockOptional().isEmpty());
+        assertEquals("QUEUED",store.get(id).block().status());
+        assertEquals(List.of("QUEUED"),store.events(id,0).map(Event::message).collectList().block());
+        fakes.pause=false;
+        awaitRunning(id);
+        var other=WebTestClient.bindToServer().baseUrl(origin).defaultHeader("Origin",origin).build();
+        var next=command("second");
+        long second=Long.parseLong(other.post().uri("/api/v1/tasks").bodyValue(new Command(next.requestId(),
+            next.repoId(),next.branch(),next.file(),"second","4 checks","builtin","  第二项  ")).exchange()
+            .expectStatus().isCreated().expectBody(Api.View.class).returnResult().getResponseBody().id());
+        long third=create(command("third"));
+        web.get().uri("/api/v1/tasks?size=2").exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.capacity").isEqualTo(1).jsonPath("$.running").isEqualTo(1).jsonPath("$.queued").isEqualTo(2)
+            .jsonPath("$.items[0].position").isEqualTo(2).jsonPath("$.items[1].position").isEqualTo(1)
+            .jsonPath("$.items[1].title").isEqualTo("第二项");
+        assertEquals(""+id,store.list(2,2).block().items().getFirst().id());
         git(repo,"update-ref","refs/heads/main","refs/remotes/origin/version-b");
         post("",c).expectStatus().isOk().expectBody().jsonPath("$.id").isEqualTo(""+id);
-        post("",command("busy")).expectStatus().isEqualTo(409);
+        post("",new Command(c.requestId(),c.repoId(),c.branch(),c.file(),"fix","4 checks",null,"changed")).expectStatus().isEqualTo(409);
         post("",new Command(c.requestId(),c.repoId(),c.branch(),c.file(),"different","4 checks",null)).expectStatus().isEqualTo(409);
         fakes.allowEdit.tryEmitEmpty();
         Job done=waitFor(id);
+        checkHandoff(id,second);
+        assertEquals(1,store.list(1,1).block().items().getFirst().position());
+        fakes.second.tryEmitEmpty();
+        assertEquals("PENDING_REVIEW",waitFor(second).status());
+        checkHandoff(second,third);
+        fakes.third.tryEmitEmpty();
+        assertEquals("PENDING_REVIEW",waitFor(third).status());
+        assertEquals(1,fakes.starts.get());
+        assertEquals(1,store.events(id,0).filter(e->e.message().equals("RUNNING")).count().block());
         assertEquals(sha,done.sha());
         assertEquals("PENDING_REVIEW",done.status(),done.reason());
         assertEquals("dirty",Files.readString(file));
@@ -171,6 +244,7 @@ class FlowIT {
         assertEquals(diff,store.diff(rejected).block());
         git(remote,"update-ref","-d","refs/heads/main");
         var missing=new Command(UUID.randomUUID().toString(),"cloud","main","Greeting.java","missing","4 checks","builtin");
+        post("",cloud).expectStatus().isOk().expectBody().jsonPath("$.id").isEqualTo(""+rejected);
         post("",missing).expectStatus().isBadRequest();
         StepVerifier.create(store.replay(missing)).verifyComplete();
         post("",new Command("bad","cloud","main","Greeting.java","x","a","unknown")).expectStatus().isBadRequest();
@@ -185,7 +259,7 @@ class FlowIT {
             var history=store.events(failed,0).collectList().block();
             if(entry.getKey().equals("timeout")){
                 var states=history.stream().filter(event->event.type().equals("status")).map(Event::message).toList();
-                assertEquals(List.of("RUNNING","STOPPING / TIMEOUT","FAILED / TIMEOUT"),states);
+                assertEquals(List.of("QUEUED","RUNNING","STOPPING / TIMEOUT","FAILED / TIMEOUT"),states);
                 assertTrue(store.active().blockOptional().isEmpty());
             }
             if(Set.of("timeout","escape").contains(entry.getKey()))

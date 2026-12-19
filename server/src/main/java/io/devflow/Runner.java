@@ -28,9 +28,9 @@ class Runner implements ExecutionRunner {
     }
 
     /** 首次轮询处理遗留任务，以后等待本轮结算结束再查名额。 */
-    @Scheduled(fixedDelay=400)
+    @Scheduled(fixedDelay=1000)
     public Mono<Void> tick(){
-        return Mono.defer(()->ready?store.active().flatMap(j->"STOPPING".equals(j.status())?interrupt(j):run(j)):
+        return Mono.defer(()->ready?store.claim().flatMap(this::run):
             store.active().flatMap(this::interrupt).then(Mono.fromRunnable(()->ready=true)));
     }
     /** 按任务和执行代次隔离临时目录。 */
@@ -60,7 +60,7 @@ class Runner implements ExecutionRunner {
     public Mono<Void> run(Job j){
         var workspace=new Workspace(directory(j),j.input().file());
         Path dir=workspace.dir,file=workspace.file;
-        Duration remaining=Duration.between(Instant.now(),j.createdAt().plusSeconds(120));
+        Duration remaining=Duration.between(Instant.now(),j.startedAt().plusSeconds(120));
         Mono<Result> execution=Mono.fromCallable(()->workspace.access(()->{
             String original=read(repos.cache(j.input().repoId()),j.sha(),j.input().file());
             Files.createDirectories(file.getParent());

@@ -99,3 +99,26 @@ I01 总验收 M01～M04 已通过。见[真实模型验收](#m01-live)与[工程
 **验证**　前端类型检查、2 项 Vitest 和 Vite 构建通过。Maven clean verify 启用 publicGit，8 项单测和 2 项集成测试通过，依赖树 163 项一致。测试库 #71 的第一轮工具被拒，#74 在超时后按 STOPPING、FAILED 顺序收尾，#76 从公开 GitHub 仓库只读抓取并用模型替身生成补丁。正式接口对 1,001 字验收条件返回 400，未发起真实模型调用。模拟缺少默认 JDK 且未设置 JAVA_HOME 时 PATH 保持不变。
 
 **调试反馈**　项目根目录纳入 Git 后，从其子目录执行 git apply 可能跳过补丁却返回成功。独立初始化验证目录，并断言文件确已变化。用测试信号替代延时，避免依赖机器速度判断忙时冲突。未推送本轮变更。下一阶段仍为 I02。
+
+<a id="i02-results"></a>
+## 2026-12-19 · I02 单名额持久队列
+
+**范围**　I01 修复先以 17c70f9 推送。I02 增量迁移到 V3，加入标题、入队时间、起止时间和索引。任务中心每 5 秒刷新分页结果。领取事务先锁唯一名额再锁队首，提交后才开始执行。排队代次为 0，首次运行代次为 1。沿用 I01 依赖基线。
+
+**命令**　在根目录执行以下 PowerShell 命令。迁移验收单独使用两个本地验收库，i02_empty 由空库升级，i02_copy 在升级前从空闲的 V2 devflow_test 复制，含至少一个已结算的远端任务。两库属 flow_migrate，分别设置 FLYWAY_URL 并按 scripts/setup.ps1 的迁移步骤运行 flyway:migrate。不要指向正在执行任务的库。
+
+```powershell
+$env:MAVEN_ARGS='-DpublicGit=true'
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1
+Remove-Item Env:MAVEN_ARGS
+. ./scripts/env.ps1
+./mvnw.cmd -B -ntp -f server/pom.xml verify '-DmigrationCheck=true' '-Dit.test=MigrationIT' '-Dtest=AgentTest#legacyTitle'
+```
+
+**AC02 与回滚**　缺失验收条件、越权仓库、未知 Agent、空白和超长标题均未入队。同号并发得到 200、201 和同一任务 #97，模型会话与 RUNNING 事件各一次。修改标题或说明均为 409。占位并写入运行事件后注入异常，事务回滚，名额为空，任务只保留 QUEUED 事件，恢复轮询后正常领取。
+
+**AC03**　两个 HTTP 客户端交替提交并用测试信号控制结束。#97 执行时容量 1/1，#98、#99 排位 1、2。数据库记录的两次交接间隔为 1021 和 1012 毫秒，前两项保留待验收，执行区间无重叠。另一次 #86～#88 分别为 1025 和 1019 毫秒。
+
+**迁移与重启**　空库启动返回 0 条。V2 副本共 72 条，迁移前、迁移后和两次启动后，按主键排序比较原任务列（含验收结论）、事件及补丁全行。三组摘要始终为 1b1b16858d8d0ae6ec7f95893203c49e、d05f05163cbd70f4dbb8478df5c9a47d、e4fa0c17c316f0afff599ca2c7d2e03d。两次不带标题重放远端任务 #79 都返回 200 和原记录，未创建 Git 缓存。业务库执行 setup 和 restart 后原数据摘要一致，浏览器核对新建表单、任务中心、#1 已通过状态、事件和补丁入口。
+
+**回归与后续**　类型检查、3 项 Vitest、Vite 构建、9 项 Java 单测、FlowIT、PublicGitIT、独立 MigrationIT 和 163 项依赖校验通过。#106 真实只读抓取公开仓库并进入待验收。模型均为替身，未新增付费调用。I02 计划内无未完成项。下一轮按 [I03](plans/I03-isolation.md) 验证容器隔离、固定提交和资源限制。

@@ -23,10 +23,11 @@ class Store {
     /** 将同一行的请求与运行信息还原为任务快照。 */
     static Job map(Readable r){
         var c=new Command(r.get("request_id",String.class),r.get("repo_id",String.class),r.get("branch",String.class),
-            r.get("file",String.class),r.get("description",String.class),r.get("acceptance_criteria",String.class),r.get("agent",String.class));
+            r.get("file",String.class),r.get("description",String.class),r.get("acceptance_criteria",String.class),r.get("agent",String.class),r.get("title",String.class));
         return new Job(r.get("id",Long.class),r.get("attempt",Integer.class),c,r.get("source",String.class),
             r.get("sha",String.class),r.get("status",String.class),r.get("phase",String.class),r.get("version",Long.class),
-            r.get("seq",Long.class),r.get("created_at",OffsetDateTime.class).toInstant(),r.get("reason",String.class),
+            r.get("seq",Long.class),r.get("created_at",OffsetDateTime.class).toInstant(),
+            time(r,"started_at"),r.get("reason",String.class),
             r.get("reviewer",String.class),r.get("comment",String.class));
     }
     /** 查询本机身份可见的任务。 */
@@ -46,19 +47,66 @@ class Store {
                 return new Created(j,false);
             });
     }
-    /** 锁定唯一名额并再次检查幂等性，原子保存任务和首事件。 */
+    /** 串行提交入队记录并复查请求号，避免较早的入队时间晚于后续任务提交。 */
     Mono<Created> create(Command c,String source,String sha){
         var insert=db.sql("""
-            insert into tasks(request_id,repo_id,branch,file,description,acceptance_criteria,source,sha)
-            values(:req,:repo,:branch,:file,:description,:criteria,:source,:sha) returning *
+            insert into tasks(request_id,repo_id,branch,file,description,acceptance_criteria,source,sha,title)
+            values(:req,:repo,:branch,:file,:description,:criteria,:source,:sha,:title) returning *
             """).bind("req",c.requestId()).bind("repo",c.repoId()).bind("branch",c.branch()).bind("file",c.file())
             .bind("description",c.description()).bind("criteria",c.acceptanceCriteria()).bind("source",source).bind("sha",sha)
-            .map(Store::map).one().flatMap(j->db.sql("update execution_slots set task_id=:id,attempt=:a where id=1")
-                .bind("id",j.id()).bind("a",j.attempt()).then().then(event(j,"status","RUNNING"))
-                .then(get(j.id())).map(job->new Created(job,true)));
+            .bind("title",c.title()).map(Store::map).one()
+            .flatMap(j->event(j,"status","QUEUED").then(get(j.id())).map(job->new Created(job,true)));
+        return lockSlot().flatMap(free->replay(c).switchIfEmpty(insert)).as(tx::transactional);
+    }
+    /** 入队和领取统一先锁唯一名额，锁只持续到短事务结束。 */
+    Mono<Boolean> lockSlot(){
         return db.sql("select task_id is null as free from execution_slots where id=1 for update")
-            .map(r->r.get("free",Boolean.class)).one()
-            .flatMap(free->replay(c).switchIfEmpty(free?insert:Mono.error(new Failure(409,"BUSY")))).as(tx::transactional);
+            .map(r->r.get("free",Boolean.class)).one();
+    }
+    /** 严格锁定队首，代次、占位和事件全部提交后才向执行器返回任务。 */
+    Mono<Job> claim(){
+        return lockSlot().filter(Boolean::booleanValue).flatMap(free->db.sql("""
+            update tasks set status='RUNNING',phase='PREPARE',attempt=attempt+1,started_at=clock_timestamp()
+            where status='QUEUED' and id=(
+              select id from tasks where status='QUEUED' order by queued_at,id limit 1 for update)
+            returning *
+            """).map(Store::map).one())
+            .flatMap(j->db.sql("update execution_slots set task_id=:id,attempt=:a where id=1 and task_id is null")
+                .bind("id",j.id()).bind("a",j.attempt()).fetch().rowsUpdated().map(Store::one)
+                .then(event(j,"status","RUNNING")).then(get(j.id())))
+            .as(tx::transactional);
+    }
+
+    record Summary(String id,String title,String status,Long position,Instant queuedAt,Instant startedAt,Instant finishedAt){}
+    record Page(int capacity,int running,long queued,long total,List<Summary> items){}
+    /** 转换允许为空的数据库时间戳。 */
+    static Instant time(Readable row,String name){
+        OffsetDateTime value=row.get(name,OffsetDateTime.class);
+        return value==null?null:value.toInstant();
+    }
+    /** 一条语句读取名额、全队排名和分页摘要，空页也返回同一快照的计数。 */
+    Mono<Page> list(int page,int size){
+        Failure.require(page>=1 && size>=1 && size<=100,"INVALID_PAGE");
+        return db.sql("""
+            with queue as (
+              select id,row_number() over(order by queued_at,id) as position from tasks where status='QUEUED'
+            ), stats as (
+              select (task_id is not null)::int as running,(select count(*) from queue) as queued,
+                     (select count(*) from tasks where creator_id='local') as total from execution_slots where id=1
+            ), history as (
+              select id,title,status,queued_at,started_at,finished_at from tasks
+              where creator_id='local' order by id desc limit :size offset :skip
+            )
+            select * from stats left join history on true left join queue using(id) order by id desc
+            """).bind("size",size).bind("skip",(long)(page-1)*size).map(r->{
+                Long id=r.get("id",Long.class);
+                var items=id==null?List.<Summary>of():List.of(new Summary(id.toString(),r.get("title",String.class),
+                    r.get("status",String.class),r.get("position",Long.class),time(r,"queued_at"),time(r,"started_at"),time(r,"finished_at")));
+                return new Page(1,r.get("running",Integer.class),r.get("queued",Long.class),r.get("total",Long.class),items);
+            }).all().collectList().map(rows->{
+                Page head=rows.getFirst();
+                return new Page(head.capacity(),head.running(),head.queued(),head.total(),rows.stream().flatMap(p->p.items().stream()).toList());
+            });
     }
     /** 在代次与状态匹配时分配序号并写入事件。 */
     Mono<Void> event(Job j,String type,String message){
@@ -127,7 +175,7 @@ class Store {
     Mono<Void> settle(Job j,String patch,String reason){
         String status=reason==null?"PENDING_REVIEW":"FAILED";
         return get(j.id()).flatMap(current->db.sql("""
-            update tasks set status=:s,reason=nullif(:r,''),phase='DONE' where id=:id and attempt=:a
+            update tasks set status=:s,reason=nullif(:r,''),phase='DONE',finished_at=clock_timestamp() where id=:id and attempt=:a
             and status=:expected and version=:version returning *
             """).bind("id",j.id()).bind("a",j.attempt()).bind("s",status).bind("r",reason==null?"":reason)
             .bind("expected",j.status()).bind("version",current.version()).map(Store::map).one()).switchIfEmpty(Mono.error(new Failure(409,"STATE_CONFLICT")))

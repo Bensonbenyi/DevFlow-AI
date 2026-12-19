@@ -11,6 +11,13 @@ test('重连去重并隔离其他任务',()=>{
   expect(list.map(e=>e.seq)).toEqual([1,2])
 })
 
+/** 入队首事件沿用原有的状态事件格式。 */
+test('入队与执行状态能分别回放',()=>{
+  const event={taskId:'1',seq:1,type:'status',message:'QUEUED',at:''}
+  expect(progressText(event)).toBe('排队中')
+  expect(progressText({...event,seq:2,message:'RUNNING'})).toBe('执行中')
+})
+
 /** 旧状态消息与新调用事件均展示中文原因，未知用量不显示为零。 */
 test('失败记录包含具体轮次、工具与中文原因',()=>{
   const event={taskId:'1',seq:2,type:'status',message:'STOPPING / TIMEOUT',at:''}

@@ -18,6 +18,15 @@ import static org.junit.jupiter.api.Assertions.*;
 class AgentTest {
     Command command=new Command("1","greeting-demo","main","Greeting.java","fix","guest","builtin");
 
+    /** 旧客户端从去空白后的说明派生标题，截断时保持完整 Unicode 字符。 */
+    @Test void legacyTitle(){
+        String name="文".repeat(79)+"🌱";
+        var input=new Command("legacy","r","main","f","  "+name+"尾  "," pass ",null).validate();
+        assertEquals(name,input.title());
+        assertEquals("pass",input.acceptanceCriteria());
+        assertThrows(Failure.class,()->new Command("x","r","main","f","d","a",null,"password=example").validate());
+    }
+
     /** 核对分片、思考上下文和工具 ID，拒绝未完整结束的响应。 */
     @Test void streamProtocol()throws Exception{
         List<JsonNode> requests=new CopyOnWriteArrayList<>();
