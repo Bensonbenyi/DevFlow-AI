@@ -224,3 +224,9 @@ Pop-Location
 ## I07 · 2026-12-19
 
 执行 setup、web typecheck/test/build、Maven clean verify -Dit.test=FlowIT、scripts/verify-migration.ps1。19 单测、11 项 FlowIT、4 项前端测试和独立 MigrationIT 通过。三会话验证匿名 401、跨成员详情/流/下载/写入拒绝、CSRF、队列标题隐藏、停用关流、旧会话失效和重新登录。升级夹具的同名 local 成员无法读取原记录，管理员旧链接和补丁可用，迁移前后比对通过。测试客户端登录后须保留刷新 CSRF 时轮换的 Cookie。历史请求号仍归原主体，管理员不会重放成自己的任务。记录见本机 .local/t7d.log、.local/m7.log。真实模型与多人负载留至候选版本。
+
+## I08 · 2026-12-19
+
+执行 setup、web typecheck/test/build、Maven clean verify -Dit.test=FlowIT。19 单测和 10 项集成通过，余下一项旧断言要求失败任务没有任何操作。更新为只能重做且仍禁止下载后，单独复跑 FlowIT#blockedDownloads 通过。实库覆盖异人重做 403、缺基准 409、分支前移、审核 200/409、查询来源与下载审计。完整回归见 I09。
+
+真实智谱 glm-5.3-flash，演示成员 demo_i09，固定 833863724c13f70be781df658b2431a74435b307。#5 仅修复问候语，下载后驳回。#6 第二轮 AGENT_FAILED，无产物，诊断保留。明确要求只读 Greeting.java、每轮调用一个工具，从 #5 再次重做得到 #7。两个独立副本 git apply --check、应用、javac、java -ea Check 都输出 4 checks passed，#7 另编译并运行新增 GreetingTest 四条断言后通过。临时 Node 客户端提交验收后退出时触发 Windows libuv 断言，已独立查询数据库确认 ACCEPTED、审计与两个下载摘要一致，无重复提交。

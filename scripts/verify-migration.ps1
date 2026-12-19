@@ -25,7 +25,7 @@ function Update-FixtureDb($name,$target){
 # 对旧任务列、事件和补丁做相等性比对，忽略新版新增的任务和产物字段。
 function Get-FixtureSnapshot {
   $sql=@"
-select (to_jsonb(t)-'title'-'queued_at'-'started_at'-'finished_at'-'scope'-'log_bytes'-'log_truncated')::text,
+select (to_jsonb(t)-'title'-'queued_at'-'started_at'-'finished_at'-'scope'-'log_bytes'-'log_truncated'-'source_task_id')::text,
        (select jsonb_agg(e order by seq) from task_events e where task_id=t.id),
        (select to_jsonb(a)-'file_stats' from task_artifacts a where task_id=t.id)
 from tasks t order by t.id

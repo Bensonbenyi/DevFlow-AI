@@ -20,10 +20,26 @@ class Store {
     /** 绑定数据库客户端和事务边界。 */
     Store(DatabaseClient db,TransactionalOperator tx){this.db=db;this.tx=tx;}
 
+    /** 审计仅保存可检索的主体、动作和对象，不记录任务正文或密码。 */
+    Mono<Void> audit(String actor,String action,Long task,String source,String target,String reason){
+        return db.sql("""
+            insert into audit_logs(actor,action,task_id,source_id,target_user,result,reason)
+            values(:actor,:action,:task,:source,:target,:result,:reason)
+            """).bind("actor",actor).bind("action",action).bind("task",parameter(Long.class,task))
+            .bind("source",parameter(Long.class,source==null?null:Long.valueOf(source)))
+            .bind("target",parameter(String.class,target)).bind("result",action.equals("DENIED")?"DENIED":"OK")
+            .bind("reason",parameter(String.class,reason)).then();
+    }
+    /** 按响应式上下文记录操作，调度器与无会话的内部操作归为 SYSTEM。 */
+    Mono<Void> audit(String action,Long task,String source,String target){
+        return org.springframework.security.core.context.ReactiveSecurityContextHolder.getContext()
+            .map(c->((Actor)c.getAuthentication().getPrincipal()).username()).defaultIfEmpty("SYSTEM")
+            .flatMap(actor->audit(actor,action,task,source,target,null));
+    }
     /** 将同一行的请求与运行信息还原为任务快照。 */
     static Job map(Readable r){
         var c=new Command(r.get("request_id",String.class),r.get("repo_id",String.class),r.get("branch",String.class),
-            r.get("file",String.class),r.get("description",String.class),r.get("acceptance_criteria",String.class),r.get("agent",String.class),r.get("title",String.class),r.get("scope",String.class));
+            r.get("file",String.class),r.get("description",String.class),r.get("acceptance_criteria",String.class),r.get("agent",String.class),r.get("title",String.class),r.get("scope",String.class),Objects.toString(r.get("source_task_id",Long.class),null));
         return new Job(r.get("id",Long.class),r.get("attempt",Integer.class),c,r.get("source",String.class),
             r.get("sha",String.class),r.get("status",String.class),r.get("phase",String.class),r.get("version",Long.class),
             r.get("seq",Long.class),r.get("created_at",OffsetDateTime.class).toInstant(),
@@ -54,12 +70,13 @@ class Store {
     /** 归属只来自已认证主体。 */
     Mono<Created> create(Command c,String source,String sha,String actor){
         var insert=db.sql("""
-            insert into tasks(creator_id,request_id,repo_id,branch,file,description,acceptance_criteria,source,sha,title,scope)
-            values(:actor,:req,:repo,:branch,nullif(:file,''),:description,:criteria,:source,:sha,:title,:scope) returning *
-            """).bind("actor",actor).bind("req",c.requestId()).bind("repo",c.repoId()).bind("branch",c.branch()).bind("scope",c.scope()).bind("file",c.directory()?"":c.file())
+            insert into tasks(source_task_id,creator_id,request_id,repo_id,branch,file,description,acceptance_criteria,source,sha,title,scope)
+            values(:parent,:actor,:req,:repo,:branch,nullif(:file,''),:description,:criteria,:source,:sha,:title,:scope) returning *
+            """).bind("parent",parameter(Long.class,c.sourceTaskId()==null?null:Long.valueOf(c.sourceTaskId())))
+            .bind("actor",actor).bind("req",c.requestId()).bind("repo",c.repoId()).bind("branch",c.branch()).bind("scope",c.scope()).bind("file",c.directory()?"":c.file())
             .bind("description",c.description()).bind("criteria",c.acceptanceCriteria()).bind("source",source).bind("sha",sha)
             .bind("title",c.title()).map(Store::map).one()
-            .flatMap(j->event(j,"status","QUEUED").then(get(j.id())).map(job->new Created(job,true)));
+            .flatMap(j->event(j,"status","QUEUED").then(audit(c.sourceTaskId()==null?"CREATE":"REDO",j.id(),c.sourceTaskId(),null)).then(get(j.id())).map(job->new Created(job,true)));
         Mono<Created> result=lockSlot().flatMap(free->replay(c,actor).switchIfEmpty(insert));
         // Mono 重载通过 singleOrEmpty 等待事务完成，提交失败时不会向 API 发出创建结果。
         return tx.transactional(result);
@@ -259,7 +276,7 @@ class Store {
                     """).bind("s",queued?"CANCELED":"STOPPING").bind("q",queued).bind("id",id)
                     .bind("old",j.status()).bind("a",j.attempt()).bind("v",j.version()).map(Store::map).one()
                     .switchIfEmpty(Mono.error(new Failure(409,"STATE_CONFLICT")))
-                    .flatMap(next->event(next,"status",next.status()).then(get(id)));
+                    .flatMap(next->event(next,"status",next.status()).then(audit("CANCEL",id,null,null)).then(get(id)));
             }).as(tx::transactional);
     }
     /** 超时先保存停止原因，重启时按该原因清理并释放名额。 */
@@ -291,6 +308,8 @@ class Store {
             .bind("expected",j.status()).bind("version",current.version()).map(Store::map).one()).switchIfEmpty(Mono.error(new Failure(409,"STATE_CONFLICT")))
             .flatMap(done->(reason==null?artifact(j.id(),patch):Mono.<Void>empty())
                 .then(event(done,"status",reason==null||status.equals(reason)?status:status+" / "+reason))
+                .then(("INTERRUPTED".equals(reason)||"TIMEOUT".equals(reason))?
+                    audit("SYSTEM",reason,j.id(),null,null,reason):Mono.empty())
                 .then(db.sql("update execution_slots set task_id=null,attempt=null where task_id=:id and attempt=:a")
                     .bind("id",j.id()).bind("a",j.attempt()).fetch().rowsUpdated().map(Store::one))).then().as(tx::transactional);
     }
@@ -312,6 +331,6 @@ class Store {
             where id=:id and status='PENDING_REVIEW' and version=:v returning *
             """).bind("reviewer",reviewer).bind("s",status).bind("id",id).bind("note",note).bind("v",j.version()).map(Store::map).one()
             .switchIfEmpty(Mono.error(new Failure(409,"STATE_CONFLICT")))
-            .flatMap(done->event(done,"status",status).then(get(id)))).as(tx::transactional);
+            .flatMap(done->event(done,"status",status).then(audit(decision,id,null,null)).then(get(id)))).as(tx::transactional);
     }
 }

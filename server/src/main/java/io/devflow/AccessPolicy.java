@@ -46,7 +46,10 @@ class AccessPolicy implements ServerSecurityContextRepository {
         return http.securityContextRepository(this)
             .httpBasic(c->c.disable()).formLogin(c->c.disable()).logout(c->c.disable())
             .requestCache(c->c.disable())
-            .exceptionHandling(c->c.authenticationEntryPoint((exchange,error)->{
+            .exceptionHandling(c->c.accessDeniedHandler((exchange,error)->{
+                exchange.getResponse().setStatusCode(HttpStatus.FORBIDDEN);
+                return store.audit("DENIED",null,null,null).then(exchange.getResponse().setComplete());
+            }).authenticationEntryPoint((exchange,error)->{
                 exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
                 return exchange.getResponse().setComplete();
             }))
@@ -63,7 +66,8 @@ class AccessPolicy implements ServerSecurityContextRepository {
 
     /** 在任务接口入口统一校验归属。 */
     static Mono<Job> authorized(Store store,long id){
-        return current().flatMap(a->store.get(id).flatMap(j->a.owns(j)?Mono.just(j):Mono.error(new Failure(403,"FORBIDDEN"))));
+        return current().flatMap(a->store.get(id).flatMap(j->a.owns(j)?Mono.just(j):
+            store.audit(a.username(),"DENIED",id,null,null,"FORBIDDEN").then(Mono.error(new Failure(403,"FORBIDDEN")))));
     }
 
     /** 登录成功时换会话号，清除登录前的 CSRF 令牌。 */
@@ -147,7 +151,30 @@ class AccessPolicy implements ServerSecurityContextRepository {
 
     /** 管理员只能新增普通成员。 */
     @PostMapping("/admin/users")
-    Mono<Actor> add(@RequestBody Credentials c){return register(c,false);}
+    Mono<Actor> add(@RequestBody Credentials c){return register(c,false)
+        .flatMap(a->store.audit("ADD_USER",null,null,a.username()).thenReturn(a)).as(store.tx::transactional);}
+
+    record Audit(java.time.Instant at,String actor,String action,String result,String taskId,String sourceId,
+                 String targetUser,String reason){}
+
+    /** 同时检索来源与新任务，按时间倒序分页，不返回正文或日志。 */
+    @GetMapping("/admin/audits")
+    Flux<Audit> audits(@RequestParam(required=false) Long taskId,@RequestParam(defaultValue="") String actor,
+            @RequestParam(required=false) java.time.Instant from,@RequestParam(required=false) java.time.Instant to,
+            @RequestParam(defaultValue="1") int page){
+        if(page<1)throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return store.db.sql("""
+            select * from audit_logs where (:task=0 or task_id=:task or source_id=:task)
+            and (:actor='' or actor=:actor) and at>=:start and at<=:end
+            order by at desc,id desc limit 50 offset :skip
+            """).bind("task",taskId==null?0L:taskId).bind("actor",actor)
+            .bind("start",from==null?java.time.Instant.EPOCH:from)
+            .bind("end",to==null?java.time.Instant.parse("9999-12-31T23:59:59Z"):to)
+            .bind("skip",(page-1L)*50)
+            .map(r->new Audit(Store.time(r,"at"),r.get("actor",String.class),r.get("action",String.class),
+                r.get("result",String.class),Objects.toString(r.get("task_id"),null),Objects.toString(r.get("source_id"),null),
+                r.get("target_user",String.class),r.get("reason",String.class))).all();
+    }
 
     /** 管理页不读取密码摘要。 */
     @GetMapping("/admin/users")
@@ -160,8 +187,10 @@ class AccessPolicy implements ServerSecurityContextRepository {
     @PatchMapping("/admin/users/{id}")
     Mono<Map<String,Boolean>> toggle(@PathVariable String id,@RequestBody Toggle change){
         if(change.enabled()==null)return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST));
-        return store.db.sql("update users set enabled=:on,epoch=epoch+1 where id=:id and not admin returning enabled")
-            .bind("on",change.enabled()).bind("id",id).map(r->Map.of("enabled",r.get(0,Boolean.class))).one()
+        return store.db.sql("update users set enabled=:on,epoch=epoch+1 where id=:id and not admin returning username")
+            .bind("on",change.enabled()).bind("id",id).map(r->r.get(0,String.class)).one()
+            .flatMap(name->store.audit(change.enabled()?"ENABLE":"DISABLE",null,null,name)
+                .thenReturn(Map.of("enabled",change.enabled()))).as(store.tx::transactional)
             .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND)));
     }
 }

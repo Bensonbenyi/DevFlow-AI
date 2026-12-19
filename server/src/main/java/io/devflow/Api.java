@@ -35,7 +35,9 @@ class Api {
             j.createdAt(),j.reason(),j.reviewer(),j.reviewedAt(),j.comment(),switch(j.status()){
                 case "QUEUED","RUNNING" -> List.of("cancel");
                 case "PENDING_REVIEW" -> List.of("download","review");
-                case "ACCEPTED","REJECTED" -> List.of("download");
+                case "ACCEPTED" -> List.of("download");
+                case "REJECTED" -> List.of("download","redo");
+                case "CANCELED","FAILED" -> List.of("redo");
                 default -> List.of();
             });}
     }
@@ -54,6 +56,16 @@ class Api {
             Repo repo=repos.allowed(c);
             if(!runner.ready) return Mono.error(new Failure(503,"RECOVERING"));
             if(!model.ready()) return Mono.error(new Failure(503,"KEY_REQUIRED"));
+            if(c.sourceTaskId()!=null)return AccessPolicy.authorized(store,Long.parseLong(c.sourceTaskId()))
+                .flatMap(old->{
+                    Command original=old.input();
+                    if(!Set.of("FAILED","CANCELED","REJECTED").contains(old.status()))
+                        return Mono.error(new Failure(409,"STATE_CONFLICT"));
+                    Failure.require(!c.requestId().equals(original.requestId())&&original.repoId().equals(c.repoId())
+                        &&old.source().equals(repo.source())&&original.branch().equals(c.branch())
+                        &&Objects.equals(original.file(),c.file())&&original.scope().equals(c.scope()),"INVALID_SOURCE");
+                    return repos.retained(c,old.sha()).flatMap(sha->store.create(c,repo.source(),sha,a.id()));
+                });
             return repos.resolve(c).flatMap(sha->store.create(c,repo.source(),sha,a.id()));
         }))).map(result->ResponseEntity.status(result.fresh()?201:200).body(new View(result.job())));
     }
@@ -109,7 +121,8 @@ class Api {
     /** 以文本预览补丁或返回下载附件。 */
     @GetMapping("/tasks/{id}/diff")
     Mono<ResponseEntity<String>> diff(@PathVariable long id,@RequestParam(defaultValue="false") boolean download){
-        return AccessPolicy.authorized(store,id).flatMap(j->store.diff(id)).map(patch->{
+        return AccessPolicy.authorized(store,id).flatMap(j->store.diff(id))
+            .flatMap(patch->download?store.audit("DOWNLOAD",id,null,null).thenReturn(patch):Mono.just(patch)).map(patch->{
             var response=ResponseEntity.ok().contentType(MediaType.parseMediaType("text/plain;charset=UTF-8"));
             if(download) response.header("Content-Disposition","attachment; filename=task-"+id+".patch");
             return response.body(patch);
@@ -118,9 +131,12 @@ class Api {
     record Review(String decision,String comment){}
     /** 提交一次性验收决定。 */
     @PostMapping("/tasks/{id}/review")
-    Mono<View> review(@PathVariable long id,@RequestBody Review r){
+    Mono<ResponseEntity<?>> review(@PathVariable long id,@RequestBody Review r){
         return AccessPolicy.authorized(store,id).then(AccessPolicy.current())
-            .flatMap(a->store.review(id,r.decision(),r.comment(),a.username())).map(View::new);
+            .flatMap(a->store.review(id,r.decision(),r.comment(),a.username()))
+            .<ResponseEntity<?>>map(j->ResponseEntity.ok(new View(j)))
+            .onErrorResume(Failure.class,e->e.status==409?store.get(id).map(j->ResponseEntity.status(409)
+                .body(Map.of("code","STATE_CONFLICT","message","该任务已不在待验收状态","task",new View(j)))):Mono.error(e));
     }
     /** 把内部异常转换成不含敏感细节的错误响应。 */
     @ExceptionHandler(Exception.class)
@@ -140,6 +156,9 @@ class Api {
                 f.getMessage(),e.getClass().getName(),root.getClass().getName());
         }
         String message=switch(f.getMessage()){
+            case "BASE_UNAVAILABLE" -> "原始提交不可用，无法复制重做";
+            case "INVALID_SOURCE" -> "请沿用原任务的仓库、分支和范围，并使用新请求号";
+            case "FORBIDDEN" -> "无权访问此任务";
             case "INVALID_TITLE" -> "标题须为 1 到 80 字";
             case "INVALID_PAGE" -> "页码从 1 开始，每页可显示 1 到 100 条任务";
             case "REQUEST_CONFLICT" -> "该请求号已用于其他任务内容";

@@ -52,7 +52,11 @@ class Failure extends RuntimeException {
 }
 
 record Command(String requestId,String repoId,String branch,String file,String description,
-               String acceptanceCriteria,String agent,String title,String scope) {
+               String acceptanceCriteria,String agent,String title,String scope,String sourceTaskId) {
+    /** 普通提交没有重做来源。 */
+    Command(String requestId,String repoId,String branch,String file,String description,String criteria,String agent,String title,String scope){
+        this(requestId,repoId,branch,file,description,criteria,agent,title,scope,null);
+    }
     /** 保留旧调用方的单文件语义。 */
     Command(String requestId,String repoId,String branch,String file,String description,String criteria,String agent,String title){
         this(requestId,repoId,branch,file,description,criteria,agent,title,"file");
@@ -90,12 +94,13 @@ record Command(String requestId,String repoId,String branch,String file,String d
             Failure.require(scope==null||scope.equals("file"),"INVALID_SCOPE");
             path(file);
         }
+        Failure.require(sourceTaskId==null||sourceTaskId.matches("[1-9][0-9]{0,17}"),"INVALID_SOURCE");
         safe(requestId); safe(description); safe(acceptanceCriteria);
         String body=description.strip();
         String name=title==null?body.substring(0,body.offsetByCodePoints(0,Math.min(80,body.codePointCount(0,body.length())))):title.strip();
         Failure.require(!name.isBlank() && name.codePointCount(0,name.length())<=80,"INVALID_TITLE");
         safe(name);
-        return new Command(requestId,repoId,branch,file,body,acceptanceCriteria.strip(),"builtin",name,directory()?"directory":"file");
+        return new Command(requestId,repoId,branch,file,body,acceptanceCriteria.strip(),"builtin",name,directory()?"directory":"file",sourceTaskId);
     }
 }
 record Job(long id,int attempt,Command input,String source,String sha,String status,String phase,

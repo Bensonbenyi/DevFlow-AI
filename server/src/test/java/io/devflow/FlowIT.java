@@ -346,6 +346,14 @@ class FlowIT {
             assertEquals(1,stream.get(3,java.util.concurrent.TimeUnit.SECONDS).size());
             a.client().get().uri(url).exchange().expectStatus().isUnauthorized();
             admin.post().uri(url+"/cancel").exchange().expectStatus().isOk();
+            var redo=new Command(UUID.randomUUID().toString(),"greeting-demo","main","Greeting.java",
+                "redo","checks","builtin","redo","file",""+job.id());
+            b.post().uri("/api/v1/tasks").bodyValue(redo).exchange().expectStatus().isForbidden();
+            b.get().uri("/api/v1/admin/audits").exchange().expectStatus().isForbidden();
+            admin.post().uri("/api/v1/tasks").bodyValue(redo).exchange().expectStatus().isEqualTo(409)
+                .expectBody().jsonPath("$.code").isEqualTo("BASE_UNAVAILABLE");
+            admin.get().uri("/api/v1/admin/audits?taskId="+job.id()+"&actor=admin").exchange().expectStatus().isOk()
+                .expectBody().jsonPath("$[0].action").isEqualTo("CANCEL");
             admin.patch().uri(user).bodyValue(new AccessPolicy.Toggle(true)).exchange().expectStatus().isOk();
             a.client().get().uri(url).exchange().expectStatus().isUnauthorized();
             LoginSession.login(origin,"a"+suffix,password).client().get().uri(url).exchange().expectStatus().isOk();
@@ -512,7 +520,7 @@ class FlowIT {
                 var job=streamJob("blocked");
                 store.settle(job,patch,null).block();
                 client.get().uri("/"+job.id()).exchange().expectStatus().isOk().expectBody()
-                    .jsonPath("$.reason").isEqualTo("DIFF_BLOCKED").jsonPath("$.actions").isEmpty();
+                    .jsonPath("$.reason").isEqualTo("DIFF_BLOCKED").jsonPath("$.actions[0]").isEqualTo("redo").jsonPath("$.actions[1]").doesNotExist();
                 client.get().uri("/"+job.id()+"/diff?download=true").exchange().expectStatus().isNotFound();
             }
         }finally{fakes.pause=false;}
@@ -661,6 +669,28 @@ class FlowIT {
             .expectBody().jsonPath("$.status").isEqualTo("REJECTED");
         assertEquals(sha,store.get(rejected).block().sha());
         assertEquals(diff,store.diff(rejected).block());
+        // 原分支已指向 B，成员重做仍然使用 A，且管理员和创建人的冲突决定只能成功一份。
+        var retry=new Command(UUID.randomUUID().toString(),"cloud","main","Greeting.java","retry","4 checks",
+            "builtin","retry","file",""+rejected);
+        var session=member(web,origin,"r"+UUID.randomUUID().toString().substring(0,8),UUID.randomUUID().toString());
+        var source=store.create(command("source").validate(),"LOCAL",sha,session.id()).block().job();
+        assertEquals("PENDING_REVIEW",waitFor(source.id()).status());
+        var memberClient=session.client();
+        var race=Flux.just(web,memberClient).flatMap(client->Mono.fromCallable(()->client.post()
+            .uri("/api/v1/tasks/"+source.id()+"/review").bodyValue(new Api.Review(client==web?"ACCEPT":"REJECT","check"))
+            .exchange().expectBody(String.class).returnResult()).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic()))
+            .collectList().block();
+        assertEquals(List.of(200,409),race.stream().map(x->x.getStatus().value()).sorted().toList());
+        assertTrue(race.stream().allMatch(x->x.getResponseBody().contains(store.get(source.id()).block().status())));
+        long again=create(retry);
+        assertEquals(sha,waitFor(again).sha());
+        assertEquals(diff,store.diff(again).block());
+        assertEquals("REJECTED",store.get(rejected).block().status());
+        post("",retry).expectStatus().isOk().expectBody().jsonPath("$.id").isEqualTo(""+again);
+        web.get().uri("/api/v1/tasks/"+again+"/diff?download=true").exchange().expectStatus().isOk();
+        web.get().uri("/api/v1/admin/audits?taskId="+again).exchange().expectStatus().isOk()
+            .expectBody().jsonPath("$[0].action").isEqualTo("DOWNLOAD")
+            .jsonPath("$[1].action").isEqualTo("REDO").jsonPath("$[1].sourceId").isEqualTo(""+rejected);
         git(remote,"update-ref","-d","refs/heads/main");
         var missing=new Command(UUID.randomUUID().toString(),"cloud","main","Greeting.java","missing","4 checks","builtin");
         post("",cloud).expectStatus().isOk().expectBody().jsonPath("$.id").isEqualTo(""+rejected);

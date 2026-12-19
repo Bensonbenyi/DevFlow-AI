@@ -73,6 +73,18 @@ class Repositories implements RepositorySource {
             }
         }).subscribeOn(IO).onErrorMap(e->!(e instanceof Failure),e->new Failure(400,"FETCH_FAILED"));
     }
+    /** 复制重做只检查既有受保护引用，绝不重新解析分支。 */
+    Mono<String> retained(Command c,String sha){
+        Repo repo=allowed(c);
+        return Mono.fromCallable(()->{
+            synchronized(repo){
+                Path dir=cache(c.repoId());
+                Failure.require(sha.equals(git(dir,"rev-parse","refs/keep/"+sha+"^{commit}").strip()),"BASE_UNAVAILABLE");
+                snapshot(dir,sha,c);
+                return sha;
+            }
+        }).subscribeOn(IO).onErrorMap(e->new Failure(409,"BASE_UNAVAILABLE"));
+    }
     /** 以固定提交树为准，拒绝子模块、链接和超出小仓库预算的快照。 */
     static Map<String,String> snapshot(Path dir,String sha,Command c)throws Exception{
         if(!c.directory())return Map.of(c.file(),read(dir,sha,c.file()));
