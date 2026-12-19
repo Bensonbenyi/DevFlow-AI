@@ -74,7 +74,7 @@ record Command(String requestId,String repoId,String branch,String file,String d
         for(String part:file.split("/",-1))
             Failure.require(!part.isBlank() && !part.startsWith(".") && !part.endsWith(".") && !part.endsWith(" ")
                 && !part.matches("(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])([.].*)?"),"INVALID_PATH");
-        safe(description); safe(acceptanceCriteria);
+        safe(requestId); safe(file); safe(description); safe(acceptanceCriteria);
         String body=description.strip();
         String name=title==null?body.substring(0,body.offsetByCodePoints(0,Math.min(80,body.codePointCount(0,body.length())))):title.strip();
         Failure.require(!name.isBlank() && name.codePointCount(0,name.length())<=80,"INVALID_TITLE");

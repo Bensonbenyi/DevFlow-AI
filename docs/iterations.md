@@ -130,3 +130,23 @@ Remove-Item Env:MAVEN_ARGS
 **其他整改**　本机任务的排位、排队数、总数和分页统一身份范围，调度仍按全局 FIFO。补充非法页码提示。前端提交函数和按钮共用标题校验。
 
 **验证**　执行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1`。前端类型检查、3 项 Vitest、构建、9 项 Java 单测、3 项 FlowIT、1 项 MigrationIT 和 163 项依赖核对通过。FIFO 交接为 1024、1021 毫秒。自动迁移回归覆盖空库安装、V2 合成历史数据升级、两次启动重放与原记录比对，运行后确认临时库清理完成。可选外网 PublicGitIT 本轮未启用。
+
+<a id="i03-results"></a>
+
+## 2026-12-19 · I03 逐任务容器隔离
+
+**交付**　领取事务提交后，控制面从固定提交提取唯一授权文件。容器仅装入文件工具、校验类、Jackson 和离线 Git。双方按 UTF-8 JSON Lines v1 校验任务号、代次与消息类型，每行上限 512 KiB。控制面持有 Spring AI 会话、Git 认证和数据库连接。正常退出并确认容器回收后发布补丁。超时或重启按实例、任务和代次清理，Docker 未确认时每两秒重试，名额继续占用。没有新增数据库迁移。
+
+**复验**　项目根目录运行 `.\scripts\verify.ps1`。包含前端类型检查、3 项 Vitest、Vite 构建、执行镜像构建、9 项 Java 单测、FlowIT、IsolationIT、MigrationIT 和 163 项依赖核对。两个外网测试默认关闭。本轮另在独立 PowerShell 进程设置 `$env:JAVA_TOOL_OPTIONS='-DcloudIsolation=true -DpublicGit=true'` 后运行同一脚本。CloudIsolationIT 需要该仓库完整历史和 GitHub 分支写权限，仅在随机 `codex/i03-<UUID>` 引用上用租约创建、推进、删除两个既有公开提交对应的临时分支。PublicGitIT 只读公开仓库。模型均使用替身。
+
+**AC04**　#138 占住名额时，本地 #139 和 GitHub #140 从 A（`47d085f`）入队。两个来源推进至 B（`4625534`），云端缓存也已更新。注入无效 HTTPS 认证后新请求得到 `FETCH_FAILED`，按请求号查无任务。释放名额后两个补丁都命中 A 独有的命令，在同名 `scripts/verify.ps1` 分别加入 greeting-demo、cloud 标记，互不串用。再次读取两个来源仍为 B。IsolationIT 对照本机和容器的读、替换、结束及统一补丁，验证新 HOME 看不到前一任务标记，强制终止后可跨会话回收。协议拒绝串任务、旧代次、截断和超长帧，数据库拒绝旧代次事件及结果。
+
+**环境**　单台 Windows 开发机，Docker Desktop Linux/amd64 引擎 29.10.2、Compose 5.8.1。固定基础镜像见[依赖表](DEPENDENCIES.md)。实测 Microsoft OpenJDK 21.0.13.1+2、javac 21.0.13.1。基础镜像缺 Git，校验源码后编译 Git 2.56.1，关闭可选 Rust 和网络传输依赖。本次本地镜像 `devflow-worker:i03` 摘要为 `sha256:7bec4a52d93b04f3200d3088d14f7da760ff8f0077e4d549063cfdd127f4abff`，重建时构建证明等信息可能导致摘要变化。
+
+**隔离与资源**　实测 UID 101、只读根目录、独立 32 MiB tmpfs、仅 lo 网卡、数据库端口不可达。无宿主挂载、Docker 套接字或模型和 Git 凭据。CPU 配额 100000/100000，内存及内存加交换各 512 MiB，PID 上限 128，Java 堆上限 192 MiB。#144 → #145 → #146 两次交接为 1020、1025 ms，上一个容器均已移除，最多占用 1 个名额。#144～#153 含失败路径的 10 个替身任务从领取到结束 P95 为 1.88 秒，不含排队和真实模型延迟。
+
+开发机 Docker 可见 12 CPU、约 7.6 GiB。按运行中容器采样 cgroup 的 memory.peak、pids.peak，观察到最高 49,098,752 字节和 23 个进程或线程，隔离用例 oom、oom_kill 均为 0。采样含探针，不覆盖每个容器退出前的最后瞬间。同期主机可用内存采样最低约 1.56 GiB，测试 JVM 工作集约 257 MiB，PostgreSQL 快照 104.2 MiB，D 盘余量约 866 GiB。未做 2 核 4 GB 整机压测。
+
+**AC11 脱敏**　#150 的替身向替换文本和模型标识注入虚构凭据。浏览器打开测试库 `/#/150`，第 2 轮和最终状态均显示“补丁未通过范围或内容检查”，未显示凭据或下载入口。下载接口返回 404，数据库没有该任务的补丁，扫描事件表、补丁表、测试与应用日志均未命中虚构密钥。验收后 `docker ps -a --filter label=devflow.instance` 无结果，名额为空，本轮临时数据库与 GitHub 临时分支均已清理。
+
+**结论**　本轮 8 项集成测试全部执行并通过，I03 计划内无未完成项。调试时修正了 Git 编译选项和 Windows 调用容器 Shell 的引号问题。会话用量未知。下一轮按 [I04](plans/I04-multi-file.md) 扩展多文件工具和补丁范围。AC11 的大日志截断仍属 I05 范围。

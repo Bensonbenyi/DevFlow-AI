@@ -87,7 +87,7 @@ Microsoft Build of OpenJDK 21.0.13.1+2 LTS 统一用于开发、构建、验证�
 
 核对 [Microsoft 发行清单](https://learn.microsoft.com/java/openjdk/download#openjdk-21)、[Node 校验表](https://nodejs.org/dist/v24.15.0/SHASUMS256.txt)、[Maven 分发目录](https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.16/)与 [Git 校验表](https://mirrors.edge.kernel.org/pub/software/scm/git/sha256sums.asc)。Windows 用 [Git 2.56.1.windows.1](https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.1)。Wrapper 配置写入上述 Maven 分发包的 `distributionSha256Sum`。
 
-固定 `linux/amd64`，Docker Engine / CLI 29.10.2，Compose 5.8.1。镜像使用 `仓库:标签@sha256:摘要`。已查询镜像清单。Microsoft 的 amd64 子清单为 `sha256:d819d6ed36246d520057ac3cf7a386bf3a03181a1860b211b192e7d1fdf26571`。I03 还需在容器内核实厂商、JDK 补丁版本和 Git，记录自建镜像摘要。若基础镜像内补丁不同，在构建时使用上表固定 Linux 包并校验。
+固定 `linux/amd64`，Docker Engine / CLI 29.10.2，Compose 5.8.1。镜像使用 `仓库:标签@sha256:摘要`。已查询镜像清单。Microsoft 的 amd64 子清单为 `sha256:d819d6ed36246d520057ac3cf7a386bf3a03181a1860b211b192e7d1fdf26571`。I03 实测 Microsoft JDK 与 javac 均为 21.0.13.1。基础镜像未带 Git，[构建脚本](../scripts/build-worker.ps1)校验上表源码，由 [Dockerfile](../server/Dockerfile) 编译离线 Git 2.56.1。自建镜像摘要见 [I03 验收](iterations.md#i03-results)。
 
 | 引入 | 镜像与标签 | 镜像索引摘要 |
 | --- | --- | --- |

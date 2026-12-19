@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(classes=App.class,webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties={"spring.r2dbc.url=r2dbc:postgresql://127.0.0.1:55437/devflow_test","devflow.home=target/fixture","DEVFLOW_REMOTE=","ZHIPU_API_KEY="})
+    properties={"spring.r2dbc.url=r2dbc:postgresql://127.0.0.1:55437/devflow_test","devflow.instance=flow-test","devflow.home=target/fixture","DEVFLOW_REMOTE=","ZHIPU_API_KEY="})
 @Import(FlowIT.Fakes.class)
 class FlowIT {
     /** 构造测试模型的结构化工具输出。 */
@@ -61,6 +61,9 @@ class FlowIT {
                     if(input.description().equals("timeout"))return Mono.error(new java.util.concurrent.TimeoutException());
                     if(input.description().equals("escape"))return Mono.just(action("read_file","{\"path\":\"../secret\"}"));
                     if(n==1||input.description().equals("loop"))return Mono.just(action("read_file","{}"));
+                    if(n==2&&input.description().equals("redact"))
+                        return Mono.just(new Action("replace_text",Worker.JSON.createObjectNode()
+                            .put("old","Hello").put("new","token=fixtureI03Leak"),"glm-sk-fixtureI03Leak",3));
                     if(n==2&&!input.description().equals("empty")){
                         if(input.file().equals("README") && result.strip().equals("Hello World!"))
                             return Mono.just(action("replace_text","{\"old\":\"Hello World!\",\"new\":\"Hello, World!\"}"));
@@ -111,6 +114,10 @@ class FlowIT {
     /** 按数据库时间断言先释放后领取，且两次状态变更间隔不超过三秒。 */
     void checkHandoff(long previous,long next){
         awaitRunning(next);
+        try{
+            assertTrue(ContainerSession.docker("ps","-aq","--filter=label=devflow.instance=flow-test",
+                "--filter=label=devflow.task="+previous).isEmpty());
+        }catch(Exception e){throw new AssertionError(e);}
         long delay=store.db.sql("""
             select floor(extract(epoch from (b.started_at-a.finished_at))*1000)::bigint as ms
             from tasks a,tasks b where a.id=:a and b.id=:b
@@ -261,6 +268,12 @@ class FlowIT {
         assertEquals(List.of("QUEUED"),store.events(id,0).map(Event::message).collectList().block());
         fakes.pause=false;
         awaitRunning(id);
+        // 旧代次不能向当前执行写事件或补丁。
+        Job current=store.get(id).block();
+        Job stale=new Job(id,current.attempt()-1,c,current.source(),current.sha(),"RUNNING","PREPARE",
+            current.version(),current.seq(),current.createdAt(),current.startedAt(),null,null,null);
+        StepVerifier.create(store.event(stale,"log","late")).expectErrorMessage("STATE_CONFLICT").verify();
+        StepVerifier.create(store.settle(stale,"late",null)).expectErrorMessage("STATE_CONFLICT").verify();
         var other=WebTestClient.bindToServer().baseUrl(origin).defaultHeader("Origin",origin).build();
         var next=command("second");
         long second=Long.parseLong(other.post().uri("/api/v1/tasks").bodyValue(new Command(next.requestId(),
@@ -340,12 +353,18 @@ class FlowIT {
         post("",new Command("bad","https://host/repo","main","Greeting.java","x","a",null)).expectStatus().isForbidden();
         web.post().uri("/api/v1/tasks").headers(h->h.set("Origin","https://untrusted.invalid"))
             .bodyValue(c).exchange().expectStatus().isForbidden();
-        for(var entry:Map.of("empty","NO_CHANGES","loop","STEP_LIMIT","escape","TOOL_DENIED","timeout","TIMEOUT").entrySet()){
+        for(var entry:Map.of("redact","DIFF_BLOCKED","empty","NO_CHANGES","loop","STEP_LIMIT","escape","TOOL_DENIED","timeout","TIMEOUT").entrySet()){
             long failed=create(command(entry.getKey()));
             var failure=waitFor(failed);
             assertEquals("FAILED",failure.status());
             assertEquals(entry.getValue(),failure.reason());
             var history=store.events(failed,0).collectList().block();
+            if(entry.getKey().equals("redact")){
+                assertFalse(history.toString().contains("fixtureI03Leak"));
+                assertFalse(web.get().uri("/api/v1/tasks/"+failed).exchange().expectStatus().isOk()
+                    .expectBody(String.class).returnResult().getResponseBody().contains("fixtureI03Leak"));
+                web.get().uri("/api/v1/tasks/"+failed+"/diff?download=true").exchange().expectStatus().isNotFound();
+            }
             if(entry.getKey().equals("timeout")){
                 var states=history.stream().filter(event->event.type().equals("status")).map(Event::message).toList();
                 assertEquals(List.of("QUEUED","RUNNING","STOPPING / TIMEOUT","FAILED / TIMEOUT"),states);

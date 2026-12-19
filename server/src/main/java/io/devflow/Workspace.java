@@ -4,7 +4,16 @@ package io.devflow;
 import java.nio.file.Path;
 import java.util.concurrent.Callable;
 
-final class Workspace {
+interface ToolSession {
+    /** 仅执行当前代次的候选动作。 */
+    String act(Action action)throws Exception;
+}
+
+final class Workspace implements ToolSession {
+    final FileTools tools;
+    /** 使用与容器相同的受限工具执行本机契约测试。 */
+    public String act(Action action)throws Exception{return access(()->tools.act(action));}
+
     final Path dir;
     final Path file;
     private boolean closed;
@@ -12,6 +21,7 @@ final class Workspace {
     /** 使用已校验的相对路径定位唯一授权文件。 */
     Workspace(Path dir,String relative){
         this.dir=dir;
+        tools=new FileTools(dir);
         this.file=dir.resolve(relative);
     }
 

@@ -86,11 +86,11 @@ class AgentTest {
         Session never=result->Mono.<Action>never().doOnSubscribe(subscription->subscriptions.incrementAndGet())
             .doOnCancel(()->cancelled.set(true));
         var agent=new BuiltinAgentAdapter(c->never);
-        StepVerifier.withVirtualTime(()->agent.round(never,null,call->Mono.empty(),1,false,""))
+        StepVerifier.withVirtualTime(()->agent.round(never,null,call->Mono.empty(),1,""))
             .thenAwait(Duration.ofSeconds(61)).expectErrorMessage("TIMEOUT").verify();
         assertTrue(cancelled.getAndSet(false));
         // 等开始事件完成并真正订阅模型流后再取消，避免仅取消事件写入。
-        StepVerifier.create(agent.round(never,null,call->Mono.empty(),1,false,""))
+        StepVerifier.create(agent.round(never,null,call->Mono.empty(),1,""))
             .then(()->assertEquals(2,subscriptions.get())).thenCancel().verify();
         assertTrue(cancelled.get());
     }
@@ -179,8 +179,8 @@ class AgentTest {
     @Test void guards(@TempDir Path dir)throws Exception{
         Path file=Files.writeString(dir.resolve("a"),"aaaa");
         var replace=FlowIT.action("replace_text","{\"old\":\"aa\",\"new\":\"x\"}");
-        assertThrows(Failure.class,()->BuiltinAgentAdapter.execute(file,replace,false));
-        assertEquals("NO_MATCH",BuiltinAgentAdapter.execute(file,replace,true));
+        assertThrows(Failure.class,()->FileTools.execute(file,replace,false));
+        assertEquals("NO_MATCH",FileTools.execute(file,replace,true));
         assertEquals("aaaa",Files.readString(file));
         assertThrows(Failure.class,()->Command.safe("api_key=mock-private-value"));
         for(String path:List.of("../outside","C:/root","a/.git/config","dir//a","NUL","x.pem","file:stream"))

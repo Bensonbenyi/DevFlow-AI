@@ -10,7 +10,7 @@ record ModelCall(int step,String outcome,String reportedModel,Integer totalToken
     /** 只接受已知工具名和安全格式的模型标识，拒绝把自由文本写入事件。 */
     static ModelCall completed(int step,String outcome,Action action,long start){
         String model=action==null?null:action.model();
-        if(model!=null&&!model.matches("(?i)glm-[a-z0-9._-]{1,64}"))model=null;
+        if(model!=null&&(!model.matches("(?i)glm-[a-z0-9._-]{1,64}")||Command.SECRET.matcher(model).find()))model=null;
         String tool=action==null?null:action.name();
         if(tool!=null&&!java.util.Set.of("read_file","replace_text","finish").contains(tool))tool="unknown";
         return new ModelCall(step,outcome,model,action==null?null:action.tokens(),tool,

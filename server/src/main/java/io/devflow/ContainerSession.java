@@ -1,0 +1,115 @@
+/** 控制面持有 Docker 生命周期，管道与清理分开调度以便超时后中断阻塞读取。 */
+package io.devflow;
+
+import java.io.*;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.*;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
+import reactor.util.retry.Retry;
+
+final class ContainerSession implements ToolSession {
+    private static final reactor.core.scheduler.Scheduler CLEANER=Schedulers.newBoundedElastic(1,8,"docker-clean");
+    final String name;
+    final long id;
+    final int attempt;
+    private final String instance;
+    private Process process;
+    private Worker.Channel channel;
+    private boolean closed;
+
+    /** 使用稳定实例标识，以便重启后定位同一代的遗留容器。 */
+    ContainerSession(String instance,long id,int attempt){
+        Failure.require(instance.matches("[a-z0-9-]{1,40}"),"INVALID_INSTANCE");
+        this.instance=instance;
+        this.id=id;
+        this.attempt=attempt;
+        name="devflow-"+instance+"-"+id+"-"+attempt;
+    }
+
+    /** Docker 客户端只继承定位程序及连接引擎所需的环境。 */
+    static Process launch(String... args)throws IOException{
+        var command=new ArrayList<>(List.of("docker"));
+        command.addAll(List.of(args));
+        var pb=new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD);
+        pb.environment().keySet().removeIf(k->!Set.of("PATH","SYSTEMROOT","WINDIR","TEMP","TMP","HOME",
+            "USERPROFILE","APPDATA","LOCALAPPDATA","DOCKER_CONFIG","DOCKER_HOST","DOCKER_CONTEXT",
+            "DOCKER_TLS_VERIFY","DOCKER_CERT_PATH").contains(k.toUpperCase(Locale.ROOT)));
+        return pb.start();
+    }
+
+    /** 短命令仅返回 ID 等小结果，超时、截断和非零退出均视为未确认。 */
+    static String docker(String... args)throws Exception{
+        Process p=launch(args);
+        try{
+            p.getOutputStream().close();
+            if(!p.waitFor(25,TimeUnit.SECONDS)||p.exitValue()!=0)throw new IOException();
+            byte[] bytes=p.getInputStream().readNBytes(4097);
+            if(bytes.length>4096)throw new IOException();
+            return new String(bytes,java.nio.charset.StandardCharsets.UTF_8).strip();
+        }finally{
+            if(p.isAlive())p.destroyForcibly().waitFor();
+        }
+    }
+
+    /** 创建和关闭互斥，避免取消后迟到的创建操作留下容器。 */
+    private synchronized Worker.Channel start()throws Exception{
+        if(closed||Thread.currentThread().isInterrupted())throw new InterruptedException();
+        String cid=docker("create","--pull=never","-i","--name",name,"--network=none",
+            "--cpus=1","--memory=512m","--memory-swap=512m","--pids-limit=128",
+            "--user=101:101","--cap-drop=ALL","--security-opt=no-new-privileges","--read-only",
+            "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777","--log-driver=none",
+            "--label=devflow.instance="+instance,"--label=devflow.task="+id,"--label=devflow.attempt="+attempt,
+            "devflow-worker:i03",Long.toString(id),Integer.toString(attempt));
+        if(!cid.matches("[0-9a-f]{64}"))throw new IOException();
+        process=launch("start","-ai",cid);
+        channel=new Worker.Channel(id,attempt,new BufferedInputStream(process.getInputStream()),process.getOutputStream());
+        return channel;
+    }
+
+    /** 只传已固定提交中的授权文件。 */
+    void prepare(String file,String original)throws Exception{
+        Failure.require("OK".equals(start().request("prepare",Map.of("file",file,"text",original))),"PREPARE_FAILED");
+    }
+
+    /** 不转发模型标识、用量、任务描述或会话。 */
+    public String act(Action action)throws Exception{
+        return channel.request("action",Map.of("name",action.name(),"args",action.args()));
+    }
+
+    /** 仅接受正常退出且没有多余帧的最终补丁。 */
+    String collect()throws Exception{
+        String patch=channel.request("collect","");
+        process.getOutputStream().close();
+        if(!process.waitFor(10,TimeUnit.SECONDS)||process.exitValue()!=0||channel.in().read()!=-1)
+            throw new Failure("ARTIFACT_FAILED");
+        Failure.require(!patch.isBlank(),"NO_CHANGES");
+        return patch;
+    }
+
+    /** 用名称和全部标签过滤，禁止误删其他部署或代次。 */
+    private String owned()throws Exception{
+        return docker("ps","-aq","--no-trunc","--filter=name=^/"+name+"$",
+            "--filter=label=devflow.instance="+instance,"--filter=label=devflow.task="+id,
+            "--filter=label=devflow.attempt="+attempt);
+    }
+
+    /** 在独立线程回收，只有引擎确认无残留后才能结算释放名额。 */
+    synchronized void remove()throws Exception{
+        closed=true;
+        if(process!=null&&process.isAlive())process.destroyForcibly().waitFor();
+        String cid=owned();
+        if(!cid.isEmpty()){
+            if(!cid.matches("[0-9a-f]{64}"))throw new IOException();
+            docker("rm","-f","-v",cid);
+            if(!owned().isEmpty())throw new IOException();
+        }
+    }
+
+    /** 引擎断开时保持占位，恢复后继续确认。 */
+    Mono<Void> cleanup(){
+        return Mono.<Void>fromCallable(()->{remove();return null;}).subscribeOn(CLEANER)
+            .retryWhen(Retry.fixedDelay(Long.MAX_VALUE,Duration.ofSeconds(2)));
+    }
+}

@@ -7,5 +7,6 @@ try {
   Invoke-Checked npm.cmd test
   Invoke-Checked npm.cmd run build
 } finally { Pop-Location }
+& "$PSScriptRoot/build-worker.ps1"
 & "$PSScriptRoot/verify-migration.ps1" -Full
 Invoke-Checked node docs/baseline/check-tree.mjs I01 server/target/tree.json
