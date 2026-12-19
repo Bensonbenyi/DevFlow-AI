@@ -1,0 +1,91 @@
+# DevFlow-AI 开发会话记录
+
+[执行计划](plans/README.md) · [技术设计](TECHNICAL.md)
+
+I01 总验收 M01～M04 已通过。见[真实模型验收](#m01-live)与[工程回归记录](#i01-results)。正式基线为 [PRD v2.3](PRD.md) 和 [技术设计 v2.1](TECHNICAL.md)。从 [I01a](plans/I01a-foundation.md) 开始，目标为 [I06 面试交付](plans/I06-lifecycle.md)。每次会话结束时在下方复制一份模板，写入实际证据，不记录凭据、原始模型会话或内部推理。
+
+## 记录模板
+
+| 记录项 | 填写内容 |
+| --- | --- |
+| 会话与目标 | 会话编号、日期、阶段号、本次承诺的验收编号 |
+| 实际交付 | 可演示路径、主要改动、未完成项 |
+| 证据 | 运行环境、命令、退出结果、真实或替身、任务号、证据位置 |
+| 验收结果 | 按编号列出通过、失败、未测项和阻塞原因 |
+| 运行资源 | 对应阶段实测，记录机器规格与台数、内存和磁盘、最大占位数、P95，未测项明确标注 |
+| 开发会话反馈 | 调试与返工、是否发生上下文压缩、实际用量（不可观测时写“未知”） |
+| 下一次会话 | 先修复什么、建议保持或调整范围的依据、下一阶段文件、应完成的验收编号 |
+
+## 2026-12-18 · I01 前的选型验证（历史比较，已由下文替代）
+
+更新 [PRD §3](PRD.md)、[当时的技术设计](TECHNICAL.md) 和 [I01 计划](plans/I01-local-mvp.md)。内置模型默认使用智谱 `glm-5.3-flash`，思考始终开启。以下验证使用独立临时工程，未开始产品开发。
+
+| 验证 | 结果 |
+| --- | --- |
+| Windows 工具链 | 默认 `java` 命中 Java 8。仅在验证进程切换到 Microsoft JDK 21.0.13.1+2，`javac -version` 和 Maven 3.9.16 的 `-v` 均确认使用 Java 21。 |
+| 模型协议 | 用 Spring Boot 4.2.1 的 I01 依赖和本机 HTTP 替身，分别测试 JDK HttpClient 与 Spring AI 2.1.1 的 OpenAiChatModel。两者均通过两轮模拟请求，核对智谱路径、模型 ID、强制思考、上下文回传、工具 ID 配对和手动执行。未调用智谱服务。 |
+| 依赖对比 | Maven Dependency Plugin 3.11.0 的 `build-classpath` 统计含测试的去重 JAR 数。I01 为 78，单独加入 `spring-ai-openai` 为 114，改为加入 `spring-ai-starter-model-openai` 为 163。两个候选均未纳入项目依赖。 |
+| 进度推送 | `javac --release 21` 编译，`java` 分别启动 MVC + Tomcat 和 WebFlux + Reactor Netty。两者均能通过 HTTP 返回事件 1、2，携带 `Last-Event-ID: 1` 时只收到事件 2。未做并发压测或数据库重放验证。 |
+
+以上为基线 v1.1 的实验数据，仅保留选型过程。当前依赖数量和开工顺序以下方记录为准。
+
+## 2026-12-18 · 技术基线 v2.0 与迭代调整
+
+**交付范围**　统一技术设计、产品需求、[版本清单](DEPENDENCIES.md)与[全部执行计划](plans/README.md)。首版使用 Microsoft JDK 21、Vue 3 + TypeScript + Vite、Spring Boot WebFlux、Spring AI、PostgreSQL / R2DBC、本地和云端 Git。`builtin` 默认使用智谱 `glm-5.3-flash`，思考始终开启。新增 [Maven 参考 POM](baseline/pom.xml)、[依赖树校验](baseline/check-tree.mjs)和[前端锁文件](baseline/web/package-lock.json)。
+
+| 独立验证 | 实际结果 |
+| --- | --- |
+| Microsoft JDK 与依赖 | Windows 下在验证进程选择 Microsoft JDK 21.0.13.1+2 和 Maven 3.9.16。参考工程 `dependency:tree`、`dependency:build-classpath` 六组成功。校验脚本对 I01、I07、P02、X01、X02、All 分别通过 163、172、187、200、195、208 项。故意以 All 对比 I01 时检测到 47 处差异并返回 1 |
+| Vue 单文件组件 | 用 Node 24.15.0 / npm 11.12.1 将锁文件复制到独立样例，`npm ci`、`npm run typecheck`、`npm test`（一项响应式状态测试）、`npm run build` 全部通过。TypeScript 7.1.2 与 vue-tsc 3.4.3 不兼容，已锁定通过验证的 6.0.3 |
+| PostgreSQL | 本机回环地址启动独立 17.12 测试实例，Flyway 12.11.0 对两张临时表执行 `migrate` 与 `validate` 成功。StepVerifier 验证 R2DBC 更新与事件同时回滚、再次领取成功、重复领取无更新且只有一条事件。测试实例已停止。这不代表业务表结构或并发验收已完成 |
+| WebFlux | I01 依赖组合启动 Reactor Netty。HTTP 验证 SSE 依次返回 1、2，带 `Last-Event-ID: 1` 时只返回 2。回放源为替身，未做慢客户端或持续负载验证 |
+| Spring AI | 在相同类路径用 `OpenAiChatModel.stream` 和本机 HTTP 替身测试两轮分片工具调用。核对智谱兼容路径、强制思考、上下文回传、参数合并与 ID 配对通过。没有调用真实模型 |
+| Git | 2.56.1.windows.1 临时本地仓库读取已提交的版本 A，排除未提交内容，提交 B 后仍可读取固定的 A。另用无凭据 HTTPS 只读抓取公开样例 [octocat/Hello-World](https://github.com/octocat/Hello-World) 的 `master`，解析提交 `7fd1a60b01f91b314f59955a4e4d4e80d8edf11d`，确认 README 为普通文件对象。未推送或修改用户仓库 |
+| 镜像 | 已核对 Microsoft Container Registry 与 Docker Hub 镜像清单。Docker CLI 29.10.2、Compose 5.8.1 可用，Docker 引擎未运行，未拉起容器或验证镜像内 JDK |
+
+**下一次会话**　按 [I01a](plans/I01a-foundation.md) 建正式工程、迁移和配置页面。技术验证均使用临时工程，不能抵扣 M01～M04。真实智谱改码、私有仓库鉴权、SSH、端到端任务、容器、性能和升级回退仍待各阶段验收。由于数据库、双来源和 SSE 前移，MVP 拆成三步，I02 只扩展既有存储。模型实际用量未知。
+
+## 2026-12-18 · 实习项目范围与单机预算 v2.1
+
+**范围调整**　服务器每台最多 2 核 4 GB。优先 1 台部署，必要时把 PostgreSQL 分到第 2 台同规格机器。I01a～I06 共 8 步，保留真实模型、双来源 Git、单名额 FIFO、受限容器、SSE、取消恢复和人工验收。多人、受控共享和企业演进按需选做。
+
+**文档交付**　同步需求、技术设计、依赖启用范围及迭代计划，增加[演示流程与实测记录表](DEMO.md)。本轮仅修改文档，未改动框架版本、参考 POM、依赖树或前端锁文件。核对本地链接、表格、阶段顺序及新旧容量指标。未运行产品、容器、真实模型或服务器压测，容量与时延均为待验证目标。
+
+**下一次会话**　按 [I01a](plans/I01a-foundation.md) 建立工程，准备低配启动示例，记录 JAR 与数据库的空闲用量。到 I03 核验容器限制，I06 在实际环境测量资源峰值并完成演示交付。
+
+<a id="i01-results"></a>
+
+## 2026-12-18 至 19 日 · I01a～I01c 本机单文件闭环
+
+**交付**　[启动与验证](../README.md)、[升级样本及 v1 API](samples/i01/README.md)。根目录原先没有 Git 元数据，本次未创建产品提交。示例仓库独立保留 A/B。前端锁文件 SHA-256 为 `842A8B2C23592A4C764F1D8FC505FADF14E7255B8129EB67032D42AC11672889`。本机使用 Microsoft JDK 21、Maven Wrapper 3.9.16、Git for Windows 2.56.1、Node 24.15.0、npm 11.12.1、Docker PostgreSQL 17.12。
+
+| 项目 | 证据和结论 |
+| --- | --- |
+| I01a | setup 在两个空库首次执行 V1__tasks.sql 成功，校验值 806807966。重复迁移均显示无需迁移。业务与迁移账号分离。WebTestClient 检查配置与脱敏，StepVerifier 注入异常回滚。失联测试对不可达的本机 R2DBC 地址返回 503，不生成工作文件。 |
+| 构建与页面 | verify 完成 npm ci、vue-tsc、Vitest、Vite、Maven clean verify 和 163 项依赖树比对。另用 `-DpublicGit=true` 运行公开仓库测试。JAR 在回环端口 8080 提供 Vue 页面，浏览器核对仓库、分支、模型、思考开启与缺少密钥提示。使用现有 Windows 机器及 Maven 缓存，未另装全新操作系统。 |
+| M01 待真实验收 | Spring AI 本机 HTTP 替身测试通过分片、思考上下文、工具 ID、缺失结束标志、纯文本、多工具和非法 JSON，取消订阅及虚拟时间超时通过。关闭思考的 JAR 启动返回 1，原因为 THINKING_REQUIRED。手工在 A 的独立副本应用样本补丁，仅变更 Greeting.java，输出 4 checks passed。密钥留空，未向智谱发送请求。 |
+| M02 通过 | 测试库 #13 通过，#14 驳回，#19 待验收。空白驳回和重复决定被拒，两个并发决定只成功一次。另启正式 JAR 读取测试库，三份补丁下载后与原摘要一致。临时源中未提交的 dirty 文本保持不变。 |
+| M03 通过 | 独立测试库并发同号只建一条，异参与忙时返回 409。越界、空修改、超限、超时依次覆盖 TOOL_DENIED、NO_CHANGES、STEP_LIMIT、TIMEOUT，失败无下载，后续可再提交。#20 是人工构造的遗留运行记录，重启恢复为 INTERRUPTED。按 Last-Event-ID 回放至 end。 |
+| M04 通过 | 本地与临时裸仓库在接收后把分支前移至 B，仍按 A 生成一致补丁。删除模拟远端分支后抓取失败，不使用缓存创建新任务。拒绝未知 Agent、任意地址、覆盖思考、跨源写入。HTTPS 与 SSH 都有连接失败测试。获准的真实 GitHub HTTPS 只读测试 #29、#46 固定 `7fd1a60b01f91b314f59955a4e4d4e80d8edf11d`，抓取前后 master 一致，README 补丁 126 字节。使用同一模型替身，未推送。未做私有仓库认证或真实 SSH 联调。 |
+
+**资源**　单台 Windows 开发机，JVM 可见 2 核，堆 128–512 MiB。一次空闲采样的 Java 工作集 228.4 MiB，JAR 129.3 MiB，Docker stats 显示数据库 53.22 / 512 MiB，数据目录 71 MiB（含两个库）。并发执行名额为 1。未在独立 2 核 4 GB 服务器压测，峰值与 P95 未测。
+
+**调试与反馈**　修复 Windows 只读 Git 对象清理、测试上下文启动和 JVM 分配内存不足，限制测试堆并分开执行构建。一次早期集成测试出现 Netty ByteBuf 泄漏警告，后续完整回归未复现，持续负载留待 I05 观察。模型实际用量和会话压缩情况未知。
+
+**下一次**　在根目录 .env 填入 ZHIPU_API_KEY 后重启，使用默认示例执行 M01，记录真实服务返回的模型标识、时间、脱敏动作、任务号和补丁验证结果。完成前保持 I01 待验收，不进入 I02。
+
+<a id="m01-live"></a>
+
+## 2026-12-19 · I01c 真实模型联调与 M01 验收
+
+**验收通过。** 正式 JAR 经 Spring AI 访问智谱，业务库 [任务 #1](samples/i01/m01-task.json) 使用本机 greeting-demo 的 main 分支，基准为 `833863724c13f70be781df658b2431a74435b307`。前一条记录中的密钥等待项已解除。此轮未调用云端仓库，M04 沿用独立的 [GitHub HTTPS 证据](samples/i01/public-git.json)。
+
+| 核验项 | 结果 |
+| --- | --- |
+| 真实模型 | UTC 03:11:02 接收，03:11:11 进入待验收，耗时约 9.05 秒。[事件](samples/i01/m01.sse) 顺序为读文件、替换、完成，三轮均返回 glm-5.3-flash，thinking=enabled，报告 token 数分别为 374、699、775。未查询实际账单。 |
+| 人工检查 | [下载补丁](samples/i01/m01.patch) 仅改 Greeting.java，保留方法签名。判断 null 或 trim 后为空时使用 guest，否则保留原名。检查范围为 M01 指定输入，未扩展到全部 Unicode 空白。 |
+| 独立验证 | 从基准 SHA 创建干净副本，执行 git apply --check、git apply、git diff --check、javac -encoding UTF-8 Greeting.java Check.java、java -ea Check。输出 `4 checks passed`，覆盖 null、空串、三个空格与 Alice。源仓库 HEAD 和工作树未变，临时工作区已清理，名额已释放。 |
+| 验收与重启 | 03:11:36 UTC 以 local 提交 ACCEPT。重启后状态 ACCEPTED，序号 8，补丁 386 字节，下载前后及数据库 SHA-256 一致。 |
+| 回归与反馈 | 修正模型标识记录逻辑，保留流中实际标识，缺失时标为 unreported。新增协议断言。Maven verify 的 5 项单测和 1 项实库集成测试通过，按默认配置跳过已单独通过的 PublicGitIT。依赖树 163 项一致。未重装系统或复测部署峰值。 |
+
+下一阶段为 [I02](plans/I02-durable-queue.md)。本轮只完成 I01 验收。

@@ -1,0 +1,102 @@
+<!-- 单文件工作台，提供提交、事件回放、补丁下载与验收。 -->
+<script setup lang="ts">
+import {computed,ref,watch} from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import {api,base,type Task,type Options} from '../../api'
+import {useTaskEvents} from './useTaskEvents'
+const route=useRoute(), router=useRouter()
+const options=ref<Options>(), selection=ref(0), lookup=ref(''), error=ref(''), busy=ref(false)
+const repo=computed(()=>options.value?.repositories[selection.value])
+const task=ref<Task>(), diff=ref(''), comment=ref('')
+const file=ref('Greeting.java'), description=ref('为空白用户名返回访客问候，保留方法签名')
+const criteria=ref('null、空串和纯空格返回 Hello, guest!，Alice 返回 Hello, Alice!')
+const {entries,connect,close,reconnecting}=useTaskEvents()
+const labels:Record<string,string>={RUNNING:'执行中',STOPPING:'停止中',PENDING_REVIEW:'待验收',ACCEPTED:'已通过',REJECTED:'已驳回',FAILED:'执行失败',EDIT:'编辑文件',CHECK:'检查补丁'}
+// 将请求失败显示在当前页面，保留表单输入。
+const fail=(e:unknown)=>error.value=e instanceof Error?e.message:'连接失败'
+api<Options>('/options').then(o=>options.value=o).catch(fail)
+let last='', requestId=''
+/** 重试相同输入时复用请求号，提交成功后才清除。 */
+async function submit(){
+  if(!repo.value)return
+  const {repoId,branch}=repo.value
+  const form={repoId,branch,file:file.value,description:description.value,acceptanceCriteria:criteria.value}
+  if(last!==JSON.stringify(form)){last=JSON.stringify(form);requestId=crypto.randomUUID()}
+  busy.value=true;error.value=''
+  try{
+    const result=await api<Task>('/tasks',{...form,requestId})
+    last=''
+    await router.push('/'+result.id)
+  }catch(e){fail(e)}finally{busy.value=false}
+}
+/** 按路由加载详情，忽略切换任务后迟到的响应。 */
+async function load(id:string,listen=true){
+  try{
+    const result=await api<Task>('/tasks/'+id)
+    if(route.params.id!==id)return
+    task.value=result
+    if(listen)connect(id,()=>{if(['RUNNING','STOPPING'].includes(task.value?.status??''))void load(id,false)})
+    if(result.actions.includes('download')){
+      const patch=await api<string>('/tasks/'+id+'/diff')
+      if(route.params.id===id)diff.value=patch
+    }
+  }catch(e){if(route.params.id===id)fail(e)}
+}
+// 切换任务时释放 SSE 连接，避免显示上一任务的内容。
+watch(()=>route.params.id,id=>{
+  close();error.value='';task.value=undefined;diff.value='';comment.value=''
+  if(id && typeof id==='string'){
+    if(/^\d+$/.test(id))void load(id)
+    else error.value='请输入数字任务号'
+  }
+},{immediate:true})
+/** 提交一次验收决定并重新加载完整历史。 */
+async function review(decision:string){
+  const id=task.value?.id
+  if(!id)return
+  busy.value=true;error.value=''
+  try{
+    await api('/tasks/'+id+'/review',{decision,comment:comment.value})
+    await load(id)
+  }catch(e){fail(e)}finally{busy.value=false}
+}
+</script>
+<template>
+<header><nav><RouterLink to="/" class="brand"><b>⌘</b> DevFlow <i>AI</i></RouterLink>
+<form @submit.prevent="router.push('/'+lookup)"><input aria-label="任务号" required pattern="[0-9]+" placeholder="输入任务号" v-model="lookup"><button class="light">打开</button></form>
+<span class="identity">●　{{ options?.user||'local' }}</span></nav></header>
+<main>
+<div class="top"><div><small>WORKSPACE　/　单文件任务</small><h1>{{route.params.id?'任务 #'+route.params.id:'新建代码任务'}}</h1></div>
+<RouterLink v-if="route.params.id" to="/">＋ 新建任务</RouterLink></div>
+<p v-if="error" role="alert">{{ error }}</p>
+<div v-if="!route.params.id && options && repo" class="grid">
+<form class="panel" @submit.prevent="submit">
+<h2>修改范围</h2>
+<div class="pair"><label>代码仓库<select v-model="selection" :disabled="options.repositories.length===1"><option v-for="(r,i) in options.repositories" :key="r.repoId" :value="i">{{r.repoId}} · {{r.source}}</option></select></label>
+<label>分支<input readonly :value="repo.branch"></label></div>
+<label>文件路径<input required v-model="file" placeholder="src/Greeting.java"></label>
+<h2 class="divide">任务要求</h2>
+<label>修改说明<textarea required maxlength="4000" rows="3" v-model="description"></textarea></label>
+<label>验收条件<textarea required maxlength="4000" rows="3" v-model="criteria"></textarea></label>
+<div class="actions"><button :disabled="busy||!options.configured">{{busy?'提交中…':'提交任务　→'}}</button></div>
+</form>
+<aside><section class="panel"><h2>执行配置</h2>
+<dl><dt>Agent</dt><dd>{{options.agent}}</dd><dt>模型</dt><dd>{{options.model}}</dd><dt>思考模式</dt><dd class="green">● 已开启</dd></dl>
+<p v-if="!options.configured" class="notice">尚未配置模型密钥。请在项目根目录的 .env 填写 ZHIPU_API_KEY，然后重启服务。</p></section>
+<section class="panel"><h2>提交前确认</h2><p>仅发送获准提供给模型的文件和任务要求。文件须为 UTF-8 文本，最大 32 KiB。</p><p>从分支最新提交提取文件，忽略未提交改动。生成的补丁需手动应用和验证。</p></section></aside>
+</div>
+<template v-if="task">
+<section class="panel"><strong>{{labels[task.status]}} {{task.reason}}</strong>
+<h2>{{task.input.description}}</h2><p>{{task.input.acceptanceCriteria}}</p>
+<code>{{task.source}} · {{task.input.repoId}} / {{task.input.branch}} / {{task.input.file}}<br>{{task.sha}}</code>
+<p v-if="task.comment">验收意见　{{task.comment}}</p></section>
+<section class="panel"><h2>执行记录 {{reconnecting?'· 正在重连':''}}</h2>
+<div v-for="e in entries" :key="e.seq" class="entry"><time>{{new Date(e.at).toLocaleTimeString()}}</time>{{labels[e.message]||e.message}}</div></section>
+<section v-if="diff" class="panel"><div class="top"><h2>文件变更</h2><a :href="base+'/tasks/'+task.id+'/diff?download=true'">下载补丁 ↓</a></div>
+<p class="notice">未自动运行测试，请在干净副本中验证补丁。</p>
+<pre><span v-for="(line,i) in diff.split('\n')" :key="i" :class="line.startsWith('+')?'plus':line.startsWith('-')?'minus':''">{{line}}<br></span></pre>
+<form v-if="task.actions.includes('review')" @submit.prevent="review('ACCEPT')"><label>验收意见（驳回必填）<textarea maxlength="1000" v-model="comment"></textarea></label>
+<div class="actions"><button class="light" type="button" :disabled="busy||!comment.trim()" @click="review('REJECT')">驳回</button><button :disabled="busy">通过</button></div></form></section>
+</template>
+</main>
+</template>

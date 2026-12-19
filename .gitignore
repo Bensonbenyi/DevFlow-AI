@@ -1,0 +1,17 @@
+# 排除本地凭据、构建产物和开发环境目录。
+.env
+.env.*
+!.env.example
+*.env
+*.p12
+*.pfx
+*.key
+*.pem
+.local/
+web/node_modules/
+web/dist/
+server/target/
+*.log
+.idea/
+.security/
+.codeartsdoer/

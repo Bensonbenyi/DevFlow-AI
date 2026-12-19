@@ -1,0 +1,16 @@
+/** 统一定义 v1 请求、响应和事件类型。 */
+export type Repo={repoId:string,branch:string,source:string}
+export type Options={repositories:Repo[],agent:string,model:string,thinking:boolean,configured:boolean,user:string}
+export type Form={repoId:string,branch:string,file:string,description:string,acceptanceCriteria:string}
+export type Task={id:string,source:string,input:Form,sha:string,status:string,reason:string,actions:string[],comment:string}
+export type Progress={taskId:string,seq:number,type:string,message:string,at:string}
+export const base='/api/v1'
+/** 调用同源接口，区分补丁正文、JSON 结果和业务错误。 */
+export async function api<T>(path:string,body?:unknown):Promise<T>{
+  const response=await fetch(base+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
+  if(!response.ok){
+    const error=await response.json()
+    throw new Error(error.message+' · '+error.code)
+  }
+  return path.endsWith('/diff')?response.text() as Promise<T>:response.json()
+}

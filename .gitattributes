@@ -1,0 +1,6 @@
+# 固定源码与补丁换行符，保持 Git 快照的二进制内容。
+*.sh text eol=lf
+mvnw text eol=lf
+*.java text eol=lf
+*.bundle binary
+*.patch text eol=lf

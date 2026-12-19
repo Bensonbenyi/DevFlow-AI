@@ -1,0 +1,22 @@
+{
+  "test": "PublicGitIT",
+  "repository": "https://github.com/octocat/Hello-World.git",
+  "modelStub": true,
+  "taskId": "29",
+  "branch": "master",
+  "sha": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
+  "file": "README",
+  "status": "PENDING_REVIEW",
+  "utc": "2026-12-19T03:02:29.304629Z",
+  "patch": "diff --git a/README b/README\nindex 980a0d5..8ab686e 100644\n--- a/README\n+++ b/README\n@@ -1 +1 @@\n-Hello World!\n+Hello, World!\n",
+  "sha256": "8787cb8aca1b755e382ac2f9aba21952dcc9ad2d8f71161cb786fa4398677861",
+  "events": [
+    "RUNNING",
+    "EDIT",
+    "#1 glm-5.3-flash thinking=enabled read_file README OK 7ms tokens=12",
+    "#2 glm-5.3-flash thinking=enabled replace_text README OK 2ms tokens=12",
+    "#3 glm-5.3-flash thinking=enabled finish README OK 0ms tokens=12",
+    "CHECK",
+    "PENDING_REVIEW"
+  ]
+}

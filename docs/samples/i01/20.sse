@@ -1,0 +1,12 @@
+id:1
+event:status
+data: {"taskId":"20","seq":1,"attempt":1,"v":1,"type":"status","message":"RUNNING","at":"2026-12-18T13:09:04.015151Z"}
+
+id:2
+event:status
+data: {"taskId":"20","seq":2,"attempt":1,"v":1,"type":"status","message":"FAILED / INTERRUPTED","at":"2026-12-18T13:09:07.145463Z"}
+
+event:end
+data: {"taskId":"20","seq":2,"attempt":1,"v":1,"type":"end","message":"FAILED","at":"2026-12-18T13:09:27.605342700Z"}
+
+

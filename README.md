@@ -1,0 +1,67 @@
+# DevFlow AI · I01 单文件工作台
+
+在本机选择受信 Git 分支和文件，使用内置 Agent 生成统一补丁。任务、事件和验收意见存入 PostgreSQL。应用不会推送、合并或运行仓库中的程序。
+
+## 在当前 Windows 开发机使用
+
+1. 打开根目录 `.env`，把自己的密钥填到第一行 `ZHIPU_API_KEY=` 的等号后面。不要加引号或空格，不要将密钥发到聊天或写入示例文件。系统进程环境中已有同名变量时，非空文件值优先。留空仍可查看工作台和历史，提交按钮停用。
+2. 确认 Docker Desktop 使用 Linux 容器并已启动，在项目根目录 PowerShell 中执行 `.\scripts\restart.ps1`。它只会重启本脚本管理的本项目实例。请避开执行中的任务，重启会把遗留任务记为中断。
+3. 访问 [本机工作台](http://127.0.0.1:8080/)，使用默认的 `greeting-demo / main / Greeting.java` 和预填要求。**提交会把文件和任务要求发送给智谱，可能产生费用。** 只选择已授权的内容。
+4. 保存任务号。关闭页面后可以在右上角重新打开，也可用形如 `/#/13` 的链接。下载补丁，按下文验证后再通过或驳回。驳回需要填写原因。重新提交会开启全新会话。
+
+## 新环境搭建和回归
+
+使用 Microsoft OpenJDK 21.0.13.1+2、Git 2.56.1、Node 24.15.0、npm 11.12.1、Docker Desktop 与 PowerShell。构建脚本优先选用本机标准安装位置的 Microsoft JDK 21，其他位置请设置 JAVA_HOME。根目录 Wrapper 下载 Maven 3.9.16。具体版本见 [依赖清单](docs/DEPENDENCIES.md)。
+
+```powershell
+.\scripts\setup.ps1
+.\scripts\verify.ps1
+.\scripts\restart.ps1
+```
+
+- setup 首次创建 `.env`、随机本机数据库密码文件 `.local/db.env` 和独立示例仓库，初始化 PostgreSQL 17.12。Compose 端口仅映射到 127.0.0.1 的 55437。Flyway 用 flow_migrate 分别迁移 devflow 和 devflow_test，程序只用 flow_app。再次执行不会重建数据。已有卷必须保留配套的 db.env。
+- verify 执行 `npm ci`、`npm run typecheck`、`npm test`、`npm run build`，再执行 Maven clean verify 和依赖树比对。它只在测试库写入合成任务，使用本地裸仓库和模拟模型。不要让其他测试实例同时占用该库。
+- 需要前台调试时可单独使用 `.\scripts\start.ps1`，用 Ctrl+C 停止。只允许一个服务实例连接同一业务库。开发时另起 `cd web; npm.cmd run dev`，通过 Vite 代理访问后端。发布包已包含静态页面，无需 Node 服务。
+- 单机预算按 2 核、4 GB、40 GB SSD 设计。脚本启用 2 个 JVM 可见 CPU、128–512 MiB 堆，R2DBC 连接数 1–4，PostgreSQL 限额 512 MiB、共享缓冲 128 MB。构建与演示分开。不要对公网开放，仅允许回环同源访问。
+- 私有数据目录 `.local` 包含 Git 缓存、应用运行副本、日志和示例库，勿提交。备份时同时保留数据库与缓存，避免固定提交丢失。当前单用户身份为 local。
+
+### 可选云端仓库
+
+本地演示无需云端配置。默认从 `.local/greeting-demo` 取 main 分支。需要改用获准的本地仓库时，可以在 `.env` 设置 `DEVFLOW_LOCAL` 为该仓库的绝对路径。当前本地逻辑 ID 仍为 greeting-demo，仍按 main 分支读取。只读远端由管理员在 `.env` 中设置，不能从网页指定任意 URL。以下为公开连通性示例，运行正式任务前需要确认允许把所选内容交给模型。
+
+```dotenv
+DEVFLOW_REMOTE=https://github.com/octocat/Hello-World.git
+DEVFLOW_BRANCH=master
+```
+
+重启后选择 cloud 并按仓库实际内容修改文件路径与任务（上述示例文件是 README）。HTTPS 可配置 DEVFLOW_ASKPASS 指向受信任的凭据助手程序，程序自行从安全存储读取凭据。SSH 使用 `ssh://git@host/org/repo.git` 和 DEVFLOW_SSH_KEY 指定的只读私钥路径，主机密钥须事先核验并存入 known_hosts。未开放交互认证或重定向，不要将口令放进地址。
+
+仅对上述公开仓库做 HTTPS 只读测试时，可以在 setup 后运行以下命令。它不使用智谱，不改正式配置。
+
+```powershell
+. .\scripts\env.ps1
+.\mvnw.cmd -f server/pom.xml verify '-DpublicGit=true' '-Dit.test=PublicGitIT'
+```
+
+### 独立验证 Greeting 补丁
+
+以下默认使用 [M01 真实智谱补丁](docs/samples/i01/m01.patch)，另保留 [测试替身样本](docs/samples/i01/greeting.patch)。验证真实任务时，把第一行换成实际下载路径，并将 A 换成任务页面展示的基准 SHA。每次使用新副本。确认只修改 Greeting.java 且代码可信后再手工编译。
+
+```powershell
+$patch=(Resolve-Path docs/samples/i01/m01.patch).Path
+$copy=Join-Path $env:TEMP ("greeting-"+[guid]::NewGuid())
+git clone -c core.autocrlf=false -b main .local/greeting-demo $copy
+Push-Location $copy
+git switch --detach A
+git apply --check $patch
+if ($LASTEXITCODE -eq 0) { git apply $patch }
+git diff
+# 人工检查后继续
+javac -encoding UTF-8 Greeting.java Check.java
+java -ea Check
+Pop-Location
+```
+
+四个独立断言覆盖 null、空串、纯空格和 Alice。运行结果应为 `4 checks passed`。验收只记录决定，不改源仓库。
+
+[接口与升级样本](docs/samples/i01/README.md) · [开发与验收记录](docs/iterations.md) · [I01 计划](docs/plans/I01-local-mvp.md)

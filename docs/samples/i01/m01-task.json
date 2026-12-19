@@ -1,0 +1,26 @@
+{
+  "id": "1",
+  "creator": "local",
+  "source": "LOCAL",
+  "sha": "833863724c13f70be781df658b2431a74435b307",
+  "input": {
+    "requestId": "m01-1a24276e548e462d854d9523ad56bf65",
+    "repoId": "greeting-demo",
+    "branch": "main",
+    "file": "Greeting.java",
+    "description": "为空白用户名返回访客问候，保留方法签名。只修改 Greeting.java 中的实现。",
+    "acceptanceCriteria": "null、空串和纯空格均返回 Hello, guest!，Alice 仍返回 Hello, Alice!。保留其他非空白姓名原样。",
+    "agent": "builtin"
+  },
+  "status": "ACCEPTED",
+  "phase": "DONE",
+  "version": 8,
+  "seq": 8,
+  "createdAt": "2026-12-19T03:11:02.585118Z",
+  "reason": null,
+  "reviewer": "local",
+  "comment": "M01 实测通过。仅修改 Greeting.java，干净基准上 git apply --check 成功，手工应用后 null、空串、三个空格和 Alice 四个断言均通过。",
+  "actions": [
+    "download"
+  ]
+}

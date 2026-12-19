@@ -1,0 +1,136 @@
+/** 通过 R2DBC 保存任务、事件、名额和补丁。 */
+package io.devflow;
+
+import io.r2dbc.spi.Readable;
+import java.time.*;
+import java.util.*;
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
+import org.springframework.r2dbc.core.DatabaseClient;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.reactive.TransactionalOperator;
+import reactor.core.publisher.*;
+
+record Created(Job job,boolean fresh) {}
+
+@Component
+class Store {
+    final DatabaseClient db;
+    final TransactionalOperator tx;
+    /** 绑定数据库客户端和事务边界。 */
+    Store(DatabaseClient db,TransactionalOperator tx){this.db=db;this.tx=tx;}
+
+    /** 将同一行的请求与运行信息还原为任务快照。 */
+    static Job map(Readable r){
+        var c=new Command(r.get("request_id",String.class),r.get("repo_id",String.class),r.get("branch",String.class),
+            r.get("file",String.class),r.get("description",String.class),r.get("acceptance_criteria",String.class),r.get("agent",String.class));
+        return new Job(r.get("id",Long.class),r.get("attempt",Integer.class),c,r.get("source",String.class),
+            r.get("sha",String.class),r.get("status",String.class),r.get("phase",String.class),r.get("version",Long.class),
+            r.get("seq",Long.class),r.get("created_at",OffsetDateTime.class).toInstant(),r.get("reason",String.class),
+            r.get("reviewer",String.class),r.get("comment",String.class));
+    }
+    /** 查询本机身份可见的任务。 */
+    Mono<Job> get(long id){
+        return db.sql("select * from tasks where creator_id='local' and id=:id").bind("id",id)
+            .map(Store::map).one().switchIfEmpty(Mono.error(new Failure(404,"NOT_FOUND")));
+    }
+    /** 只读取当前占用名额的任务。 */
+    Mono<Job> active(){
+        return db.sql("select * from tasks where id=(select task_id from execution_slots where id=1)").map(Store::map).one();
+    }
+    /** 相同请求号仅允许重放规范化后相同的输入。 */
+    Mono<Created> replay(Command c){
+        return db.sql("select * from tasks where creator_id='local' and request_id=:req").bind("req",c.requestId())
+            .map(Store::map).one().map(j->{
+                if(!j.input().equals(c)) throw new Failure(409,"REQUEST_CONFLICT");
+                return new Created(j,false);
+            });
+    }
+    /** 锁定唯一名额并再次检查幂等性，原子保存任务和首事件。 */
+    Mono<Created> create(Command c,String source,String sha){
+        var insert=db.sql("""
+            insert into tasks(request_id,repo_id,branch,file,description,acceptance_criteria,source,sha)
+            values(:req,:repo,:branch,:file,:description,:criteria,:source,:sha) returning *
+            """).bind("req",c.requestId()).bind("repo",c.repoId()).bind("branch",c.branch()).bind("file",c.file())
+            .bind("description",c.description()).bind("criteria",c.acceptanceCriteria()).bind("source",source).bind("sha",sha)
+            .map(Store::map).one().flatMap(j->db.sql("update execution_slots set task_id=:id,attempt=:a where id=1")
+                .bind("id",j.id()).bind("a",j.attempt()).then().then(event(j,"status","RUNNING"))
+                .then(get(j.id())).map(job->new Created(job,true)));
+        return db.sql("select task_id is null as free from execution_slots where id=1 for update")
+            .map(r->r.get("free",Boolean.class)).one()
+            .flatMap(free->replay(c).switchIfEmpty(free?insert:Mono.error(new Failure(409,"BUSY")))).as(tx::transactional);
+    }
+    /** 在代次与状态匹配时分配序号并写入事件。 */
+    Mono<Void> event(Job j,String type,String message){
+        return db.sql("""
+            with changed as (
+              update tasks set seq=seq+1,version=version+1,updated_at=now(),
+                phase=case when :kind='phase' then :msg else phase end
+              where id=:id and attempt=:a and status=:status returning id,seq,attempt)
+            insert into task_events(task_id,seq,attempt,type,message)
+            select id,seq,attempt,:kind,:msg from changed
+            """).bind("kind",type).bind("msg",message).bind("id",j.id()).bind("a",j.attempt()).bind("status",j.status())
+            .fetch().rowsUpdated().map(Store::one).then();
+    }
+    /** 条件写入必须恰好影响一行。 */
+    static long one(long n){if(n!=1) throw new Failure(409,"STATE_CONFLICT"); return n;}
+    /** 按提交序号返回游标之后的下一批事件。 */
+    Flux<Event> events(long id,long cursor){
+        return db.sql("select * from task_events where task_id=:id and seq>:cursor order by seq limit 64")
+            .bind("id",id).bind("cursor",cursor).map(r->new Event(""+id,r.get("seq",Long.class),
+                r.get("attempt",Integer.class),r.get("v",Integer.class),r.get("type",String.class),
+                r.get("message",String.class),r.get("at",OffsetDateTime.class).toInstant())).all();
+    }
+    /** 保存 UTF-8 补丁、字节数与 SHA-256 摘要。 */
+    Mono<Void> artifact(long id,String patch){
+        return Mono.defer(()->{
+            try {
+                byte[] data=patch.getBytes(StandardCharsets.UTF_8);
+                String digest=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+                return db.sql("insert into task_artifacts(task_id,patch,bytes,digest) values(:id,:patch,:size,:digest)")
+                    .bind("id",id).bind("patch",patch).bind("size",data.length).bind("digest",digest).then();
+            }catch(Exception e){return Mono.error(e);}
+        });
+    }
+    /** 超时先保存停止原因，重启时按该原因清理并释放名额。 */
+    Mono<Job> stopping(Job j){
+        return db.sql("""
+            update tasks set status='STOPPING',reason='TIMEOUT'
+            where id=:id and attempt=:a and status='RUNNING' returning *
+            """).bind("id",j.id()).bind("a",j.attempt()).map(Store::map).one()
+            .switchIfEmpty(Mono.error(new Failure(409,"STATE_CONFLICT")))
+            .flatMap(stopped->event(stopped,"status","STOPPING / TIMEOUT").thenReturn(stopped))
+            .as(tx::transactional);
+    }
+    /** 校验代次与版本，同时提交结果、事件、产物和名额释放。 */
+    Mono<Void> settle(Job j,String patch,String reason){
+        String status=reason==null?"PENDING_REVIEW":"FAILED";
+        return get(j.id()).flatMap(current->db.sql("""
+            update tasks set status=:s,reason=nullif(:r,''),phase='DONE' where id=:id and attempt=:a
+            and status=:expected and version=:version returning *
+            """).bind("id",j.id()).bind("a",j.attempt()).bind("s",status).bind("r",reason==null?"":reason)
+            .bind("expected",j.status()).bind("version",current.version()).map(Store::map).one()).switchIfEmpty(Mono.error(new Failure(409,"STATE_CONFLICT")))
+            .flatMap(done->(reason==null?artifact(j.id(),patch):Mono.<Void>empty())
+                .then(event(done,"status",reason==null?status:status+" / "+reason))
+                .then(db.sql("update execution_slots set task_id=null,attempt=null where task_id=:id and attempt=:a")
+                    .bind("id",j.id()).bind("a",j.attempt()).fetch().rowsUpdated().map(Store::one))).then().as(tx::transactional);
+    }
+    /** 仅为归属当前身份的任务返回已发布补丁。 */
+    Mono<String> diff(long id){
+        return db.sql("select patch from task_artifacts join tasks on id=task_id where id=:id and creator_id='local'")
+            .bind("id",id).map(r->r.get("patch",String.class)).one().switchIfEmpty(Mono.error(new Failure(404,"NO_PATCH")));
+    }
+    /** 校验意见并通过条件更新防止重复或并发验收。 */
+    Mono<Job> review(long id,String decision,String comment){
+        String note=comment==null?"":comment.strip();
+        Failure.require(("ACCEPT".equals(decision)||("REJECT".equals(decision)&&!note.isBlank()))&&note.length()<=1000,"INVALID_REVIEW");
+        Command.safe(note);
+        String status=decision.equals("ACCEPT")?"ACCEPTED":"REJECTED";
+        return get(id).flatMap(j->db.sql("""
+            update tasks set status=:s,reviewer='local',comment=:note,reviewed_at=now()
+            where id=:id and creator_id='local' and status='PENDING_REVIEW' and version=:v returning *
+            """).bind("s",status).bind("id",id).bind("note",note).bind("v",j.version()).map(Store::map).one()
+            .switchIfEmpty(Mono.error(new Failure(409,"STATE_CONFLICT")))
+            .flatMap(done->event(done,"status",status).then(get(id)))).as(tx::transactional);
+    }
+}

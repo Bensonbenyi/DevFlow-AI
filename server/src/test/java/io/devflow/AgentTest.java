@@ -1,0 +1,139 @@
+/** 用本机协议替身验证模型流、取消和工具边界。 */
+package io.devflow;
+
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.nio.file.*;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import reactor.core.publisher.Mono;
+import reactor.test.StepVerifier;
+import tools.jackson.databind.JsonNode;
+import static org.junit.jupiter.api.Assertions.*;
+
+class AgentTest {
+    Command command=new Command("1","greeting-demo","main","Greeting.java","fix","guest","builtin");
+
+    /** 核对分片、思考上下文和工具 ID，拒绝未完整结束的响应。 */
+    @Test void streamProtocol()throws Exception{
+        List<JsonNode> requests=new CopyOnWriteArrayList<>();
+        HttpServer mock=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        mock.createContext("/api/paas/v4/chat/completions",exchange->{
+            try(exchange){
+                requests.add(GlmClient.JSON.readTree(exchange.getRequestBody().readAllBytes()));
+                int i=requests.size();
+                String chunk="data: {\"id\":\"mock\",\"object\":\"chat.completion.chunk\",\"created\":1760000000,\"model\":\"glm-5.3-flash\",\"choices\":[{\"index\":0,";
+                String body=chunk+"\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"PRIVATE_\"}}]}\n\n"+
+                    chunk+"\"delta\":{\"reasoning_content\":\"MARKER\",\"tool_calls\":[{\"index\":0,\"id\":\"id"+i+"\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\"}}]}}]}\n\n"+
+                    chunk+"\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"}\"}}]}}]}\n\n";
+                if(i==4)body=chunk+"\"delta\":{\"role\":\"assistant\",\"content\":\"text only\"}}]}\n\n";
+                if(i==5)body+=chunk+"\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"extra\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{}\"}}]}}]}\n\n";
+                if(i==6)body=body.replace("\"arguments\":\"}\"","\"arguments\":\"wrong}\"");
+                if(i!=3)body+=chunk+"\"finish_reason\":\"tool_calls\",\"delta\":{}}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\n";
+                body+="data: [DONE]\n\n";
+                exchange.getResponseHeaders().set("Content-Type","text/event-stream");
+                exchange.sendResponseHeaders(200,body.length());
+                exchange.getResponseBody().write(body.getBytes());
+            }
+        });
+        mock.start();
+        try{
+            var model=GlmClient.build("fake","http://127.0.0.1:"+mock.getAddress().getPort()+"/api/paas/v4");
+            var session=GlmClient.session(model,command);
+            for(int i=0;i<2;i++){
+                Action action=session.next("result").block(Duration.ofSeconds(10));
+                assertEquals("read_file",action.name());
+                assertEquals("glm-5.3-flash",action.model());
+                assertEquals("{}",action.args().toString());
+                assertFalse(action.toString().contains("PRIVATE"));
+            }
+            var second=requests.get(1);
+            assertEquals("PRIVATE_MARKER",second.at("/messages/2/reasoning_content").asString());
+            assertEquals("id1",second.at("/messages/3/tool_call_id").asString());
+            StepVerifier.create(session.next("result")).expectErrorMessage("AGENT_FAILED").verify(Duration.ofSeconds(10));
+            for(int i=4;i<=6;i++){
+                StepVerifier.create(GlmClient.session(model,command).next(""))
+                    .expectErrorMessage("AGENT_FAILED").verify(Duration.ofSeconds(10));
+            }
+            assertEquals(6,requests.size());
+            for(var r:requests){
+                assertEquals("enabled",r.at("/thinking/type").asString());
+                assertFalse(r.at("/thinking/clear_thinking").asBoolean());
+                assertEquals("glm-5.3-flash",r.get("model").asString());
+                assertTrue(r.get("tool_stream").asBoolean()&&r.get("stream").asBoolean());
+                assertEquals(3,r.get("tools").size());
+            }
+        }finally{mock.stop(0);}
+    }
+    /** 使用虚拟时间检查超时和取消传播。 */
+    @Test void limits(){
+        assertThrows(Failure.class,()->new GlmClient("",false));
+        AtomicBoolean cancelled=new AtomicBoolean();
+        Session never=result->Mono.<Action>never().doOnCancel(()->cancelled.set(true));
+        var agent=new BuiltinAgentAdapter(c->never);
+        StepVerifier.withVirtualTime(()->agent.round(never,null,null,1,false,""))
+            .thenAwait(Duration.ofSeconds(61)).expectErrorMessage("TIMEOUT").verify();
+        assertTrue(cancelled.getAndSet(false));
+        StepVerifier.create(agent.round(never,null,null,1,false,"")).thenCancel().verify();
+        assertTrue(cancelled.get());
+    }
+    /** 用不可达的 R2DBC 地址验证创建失败时不会获取仓库或写本地文件。 */
+    @Test void offline(@TempDir Path dir){
+        var factory=io.r2dbc.spi.ConnectionFactories.get("r2dbc:postgresql://offline@127.0.0.1:1/offline");
+        var store=new Store(org.springframework.r2dbc.core.DatabaseClient.create(factory),
+            org.springframework.transaction.reactive.TransactionalOperator.create(
+                new org.springframework.r2dbc.connection.R2dbcTransactionManager(factory)));
+        var repos=new Repositories(dir.resolve("unused").toString(),"","main");
+        ModelClient model=new FlowIT.Fakes().mockModel();
+        var runner=new Runner(store,repos,new BuiltinAgentAdapter(model));
+        runner.ready=true;
+        var client=org.springframework.test.web.reactive.server.WebTestClient
+            .bindToController(new Api(store,repos,runner,model)).build();
+        client.post().uri("/api/v1/tasks").bodyValue(command).exchange()
+            .expectStatus().isEqualTo(503).expectBody().jsonPath("$.code").isEqualTo("UNAVAILABLE");
+        assertFalse(Files.exists(repos.root));
+    }
+
+    /** 使用真实 Git 索引验证大小、编码、链接和敏感内容检查。 */
+    @Test void blobs(@TempDir Path dir)throws Exception{
+        Path repo=Files.createDirectory(dir.resolve("guard"));
+        try{
+            Repositories.git(repo,"init","--template=");
+            Files.writeString(repo.resolve("large"),"x".repeat(32769));
+            Files.writeString(repo.resolve("secret.txt"),"token=fixture-private");
+            Files.write(repo.resolve("bad"),new byte[]{(byte)255});
+            Files.writeString(repo.resolve("target"),"../outside");
+            Repositories.git(repo,"add",".");
+            String blob=Repositories.git(repo,"rev-parse",":target").strip();
+            Repositories.git(repo,"update-index","--add","--cacheinfo","120000,"+blob+",link");
+            String tree=Repositories.git(repo,"write-tree").strip();
+            for(var entry:Map.of("large","FILE_TOO_LARGE","bad","INVALID_FILE","link","INVALID_FILE",
+                    "secret.txt","SENSITIVE_CONTENT").entrySet()){
+                var failure=assertThrows(Failure.class,()->Repositories.read(repo,tree,entry.getKey()));
+                assertEquals(entry.getValue(),failure.getMessage());
+            }
+        }finally{Runner.cleanup(repo).block(Duration.ofSeconds(10));}
+    }
+    /** 验证路径、凭据、工具和远程协议限制。 */
+    @Test void guards(@TempDir Path dir)throws Exception{
+        Path file=Files.writeString(dir.resolve("a"),"aaaa");
+        var replace=FlowIT.action("replace_text","{\"old\":\"aa\",\"new\":\"x\"}");
+        assertThrows(Failure.class,()->BuiltinAgentAdapter.execute(file,replace,false));
+        assertEquals("NO_MATCH",BuiltinAgentAdapter.execute(file,replace,true));
+        assertEquals("aaaa",Files.readString(file));
+        assertThrows(Failure.class,()->Command.safe("api_key=mock-private-value"));
+        for(String path:List.of("../outside","C:/root","a/.git/config","dir//a","NUL","x.pem","file:stream"))
+            assertThrows(Failure.class,()->new Command("x","r","b",path,"d","a",null).validate());
+        for(String url:List.of("http://host/repo","https://key@host/repo","ssh://git:pass@host/repo"))
+            assertThrows(Failure.class,()->new Repositories(dir.toString(),url,"main"));
+        for(String url:List.of("https://127.0.0.1:1/repo","ssh://git@127.0.0.1:1/repo")){
+            var repo=new Repositories(dir.toString(),url,"main");
+            StepVerifier.create(repo.resolve(new Command("x","cloud","main","a","d","a",null)))
+                .expectErrorMessage("FETCH_FAILED").verify(Duration.ofSeconds(15));
+        }
+    }
+}

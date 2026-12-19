@@ -1,0 +1,11 @@
+diff --git a/Greeting.java b/Greeting.java
+index 454da22..64b1f1c 100644
+--- a/Greeting.java
++++ b/Greeting.java
+@@ -1,5 +1,5 @@
+ public class Greeting {
+     public static String hello(String name) {
+-        return "Hello, " + name + "!";
++        return "Hello, " + (name == null || name.isBlank() ? "guest" : name) + "!";
+     }
+ }

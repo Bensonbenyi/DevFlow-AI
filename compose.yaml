@@ -1,0 +1,20 @@
+# 仅在本机提供隔离的 PostgreSQL 业务库与测试库。
+services:
+  db:
+    image: postgres:17.12-bookworm@sha256:d37cf83f425854e3332fe14def56d7f1562ee512fe7b7888b9754e3b62d32a85
+    ports: ["127.0.0.1:55437:5432"]
+    mem_limit: 512m
+    command: ["postgres","-c","shared_buffers=128MB"]
+    environment:
+      POSTGRES_PASSWORD: ${DB_ADMIN:?run setup}
+      APP_PASSWORD: ${DB_PASSWORD:?run setup}
+      MIG_PASSWORD: ${DB_MIG:?run setup}
+    volumes:
+      - devflow:/var/lib/postgresql/data
+      - ./scripts/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 2s
+      retries: 30
+volumes:
+  devflow:

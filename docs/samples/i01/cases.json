@@ -1,0 +1,117 @@
+[
+  {
+    "task": {
+      "id": "13",
+      "creator": "local",
+      "source": "LOCAL",
+      "sha": "833863724c13f70be781df658b2431a74435b307",
+      "input": {
+        "requestId": "9e876f81-c12f-4088-b512-5e2bea6359d8",
+        "repoId": "greeting-demo",
+        "branch": "main",
+        "file": "Greeting.java",
+        "description": "fix",
+        "acceptanceCriteria": "4 checks",
+        "agent": "builtin"
+      },
+      "status": "ACCEPTED",
+      "phase": "DONE",
+      "version": 8,
+      "seq": 8,
+      "createdAt": "2026-12-18T13:08:33.053921Z",
+      "reason": null,
+      "reviewer": "local",
+      "comment": "",
+      "actions": [
+        "download"
+      ]
+    },
+    "sha256": "29feb7c163a167c36f054f33f25398f46d907d75b84ce99c2ff00b619ee31936"
+  },
+  {
+    "task": {
+      "id": "14",
+      "creator": "local",
+      "source": "REMOTE",
+      "sha": "833863724c13f70be781df658b2431a74435b307",
+      "input": {
+        "requestId": "5bb46300-a045-4d50-be18-dd1f86a7a706",
+        "repoId": "cloud",
+        "branch": "main",
+        "file": "Greeting.java",
+        "description": "reject",
+        "acceptanceCriteria": "4 checks",
+        "agent": "builtin"
+      },
+      "status": "REJECTED",
+      "phase": "DONE",
+      "version": 8,
+      "seq": 8,
+      "createdAt": "2026-12-18T13:08:36.35446Z",
+      "reason": null,
+      "reviewer": "local",
+      "comment": "needs revision",
+      "actions": [
+        "download"
+      ]
+    },
+    "sha256": "29feb7c163a167c36f054f33f25398f46d907d75b84ce99c2ff00b619ee31936"
+  },
+  {
+    "task": {
+      "id": "19",
+      "creator": "local",
+      "source": "LOCAL",
+      "sha": "833863724c13f70be781df658b2431a74435b307",
+      "input": {
+        "requestId": "46b205a3-df73-4a4d-a661-e1cc67438af8",
+        "repoId": "greeting-demo",
+        "branch": "main",
+        "file": "Greeting.java",
+        "description": "pending",
+        "acceptanceCriteria": "4 checks",
+        "agent": "builtin"
+      },
+      "status": "PENDING_REVIEW",
+      "phase": "DONE",
+      "version": 7,
+      "seq": 7,
+      "createdAt": "2026-12-18T13:08:45.936113Z",
+      "reason": null,
+      "reviewer": null,
+      "comment": null,
+      "actions": [
+        "download",
+        "review"
+      ]
+    },
+    "sha256": "29feb7c163a167c36f054f33f25398f46d907d75b84ce99c2ff00b619ee31936"
+  },
+  {
+    "task": {
+      "id": "20",
+      "creator": "local",
+      "source": "LOCAL",
+      "sha": "833863724c13f70be781df658b2431a74435b307",
+      "input": {
+        "requestId": "restart-20",
+        "repoId": "greeting-demo",
+        "branch": "main",
+        "file": "Greeting.java",
+        "description": "restart",
+        "acceptanceCriteria": "fixture",
+        "agent": "builtin"
+      },
+      "status": "FAILED",
+      "phase": "DONE",
+      "version": 1,
+      "seq": 2,
+      "createdAt": "2026-12-18T13:09:04.013874Z",
+      "reason": "INTERRUPTED",
+      "reviewer": null,
+      "comment": null,
+      "actions": []
+    },
+    "sha256": null
+  }
+]

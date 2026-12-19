@@ -1,0 +1,121 @@
+/** 提供 v1 任务、事件流和补丁验收接口。 */
+package io.devflow;
+
+import java.time.*;
+import java.util.*;
+import java.util.concurrent.atomic.*;
+import org.springframework.http.*;
+import org.springframework.http.codec.ServerSentEvent;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ServerWebInputException;
+import reactor.core.publisher.*;
+
+@RestController
+@RequestMapping("/api/v1")
+class Api {
+    final Store store;
+    final Repositories repos;
+    final Runner runner;
+    final ModelClient model;
+    /** 注入持久化、仓库、调度及模型服务。 */
+    Api(Store store,Repositories repos,Runner runner,ModelClient model){
+        this.store=store;this.repos=repos;this.runner=runner;this.model=model;
+    }
+    /** 仅暴露允许用户选择和查看的配置。 */
+    @GetMapping("/options")
+    Mono<Map<String,Object>> options(){
+        return Mono.just(Map.of("v",1,"user","local","repositories",repos.sources.keySet(),
+            "agent","builtin","model",GlmClient.MODEL,"thinking",true,"configured",model.ready()));
+    }
+
+    record View(String id,String creator,String source,String sha,Command input,String status,String phase,
+                long version,long seq,Instant createdAt,String reason,String reviewer,String comment,List<String> actions){
+        /** 把长整型任务号转换为字符串并计算允许的操作。 */
+        View(Job j){this(""+j.id(),"local",j.source(),j.sha(),j.input(),j.status(),j.phase(),j.version(),j.seq(),
+            j.createdAt(),j.reason(),j.reviewer(),j.comment(),switch(j.status()){
+                case "PENDING_REVIEW" -> List.of("download","review");
+                case "ACCEPTED","REJECTED" -> List.of("download");
+                default -> List.of();
+            });}
+    }
+    /** 优先重放已有请求，首次提交再解析分支并尝试占位。 */
+    @PostMapping("/tasks")
+    Mono<ResponseEntity<View>> create(@RequestBody Command input){
+        Command c=input.validate();
+        Repo repo=repos.allowed(c);
+        return store.replay(c).switchIfEmpty(Mono.defer(()->{
+            if(!runner.ready) return Mono.error(new Failure(503,"RECOVERING"));
+            if(!model.ready()) return Mono.error(new Failure(503,"KEY_REQUIRED"));
+            return store.active().hasElement().flatMap(busy->busy?
+                store.replay(c).switchIfEmpty(Mono.error(new Failure(409,"BUSY"))):
+                repos.resolve(c).flatMap(sha->store.create(c,repo.source(),sha)));
+        })).map(result->ResponseEntity.status(result.fresh()?201:200).body(new View(result.job())));
+    }
+    /** 按本机身份查询任务快照。 */
+    @GetMapping("/tasks/{id}")
+    Mono<View> detail(@PathVariable long id){return store.get(id).map(View::new);}
+
+    /** 按游标分批发送已提交事件，空闲发送心跳，读到终态后关闭。 */
+    @GetMapping(value="/tasks/{id}/events",produces=MediaType.TEXT_EVENT_STREAM_VALUE)
+    Flux<ServerSentEvent<Event>> events(@PathVariable long id,
+            @RequestHeader(value="Last-Event-ID",defaultValue="0") long cursor){
+        Failure.require(cursor>=0,"INVALID_CURSOR");
+        return store.get(id).flatMapMany(initial->{
+            AtomicLong position=new AtomicLong(cursor),last=new AtomicLong(System.nanoTime());
+            AtomicBoolean closed=new AtomicBoolean();
+            return Flux.defer(()->store.events(id,position.get()).collectList().flatMapMany(batch->{
+                if(!batch.isEmpty()){
+                    last.set(System.nanoTime());
+                    return Flux.fromIterable(batch).map(e->{
+                        position.set(e.seq());
+                        return ServerSentEvent.builder(e).event(e.type()).id(""+e.seq()).build();
+                    });
+                }
+                return store.get(id).flatMapMany(j->{
+                    if(!Set.of("RUNNING","STOPPING").contains(j.status()) && position.get()>=j.seq()){
+                        closed.set(true);
+                        return Flux.just(ServerSentEvent.<Event>builder().event("end")
+                            .data(new Event(""+id,j.seq(),j.attempt(),1,"end",j.status(),Instant.now())).build());
+                    }
+                    if(System.nanoTime()-last.get()>=15000000000L){
+                        last.set(System.nanoTime());
+                        return Flux.just(ServerSentEvent.<Event>builder().comment("heartbeat").build());
+                    }
+                    return Mono.delay(Duration.ofMillis(500)).thenMany(Flux.<ServerSentEvent<Event>>empty());
+                });
+            })).repeat(()->!closed.get());
+        });
+    }
+    /** 以文本预览补丁或返回下载附件。 */
+    @GetMapping("/tasks/{id}/diff")
+    Mono<ResponseEntity<String>> diff(@PathVariable long id,@RequestParam(defaultValue="false") boolean download){
+        return store.diff(id).map(patch->{
+            var response=ResponseEntity.ok().contentType(MediaType.parseMediaType("text/plain;charset=UTF-8"));
+            if(download) response.header("Content-Disposition","attachment; filename=task-"+id+".patch");
+            return response.body(patch);
+        });
+    }
+    record Review(String decision,String comment){}
+    /** 提交一次性验收决定。 */
+    @PostMapping("/tasks/{id}/review")
+    Mono<View> review(@PathVariable long id,@RequestBody Review r){
+        return store.review(id,r.decision(),r.comment()).map(View::new);
+    }
+    /** 把内部异常转换成不含敏感细节的错误响应。 */
+    @ExceptionHandler(Exception.class)
+    ResponseEntity<Map<String,String>> error(Exception e){
+        Failure f=e instanceof Failure failure?failure:e instanceof ServerWebInputException?
+            new Failure("INVALID_INPUT"):new Failure(503,"UNAVAILABLE");
+        String message=switch(f.getMessage()){
+            case "BUSY" -> "已有任务执行中，请稍后重试";
+            case "FETCH_FAILED" -> "无法读取指定仓库或分支";
+            case "KEY_REQUIRED" -> "请配置 ZHIPU_API_KEY 后重启服务";
+            case "STATE_CONFLICT" -> "任务状态已变化，请刷新";
+            case "INVALID_REVIEW" -> "驳回时请填写原因，最多 1000 字";
+            case "NOT_FOUND" -> "未找到任务";
+            case "UNAVAILABLE" -> "服务暂时不可用";
+            default -> "请求未完成，请检查输入与配置";
+        };
+        return ResponseEntity.status(f.status).body(Map.of("code",f.getMessage(),"message",message));
+    }
+}

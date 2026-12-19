@@ -1,0 +1,48 @@
+/* 工作台表单、执行记录与差异预览的响应式样式。 */
+*{box-sizing:border-box}
+:root{font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;color:#192e35;background:#f4f7f8;--accent:#086d62;--line:#dae3e6}
+body,h1,h2,dl,dd{margin:0}
+header{background:#fff;border-bottom:1px solid var(--line)}
+nav,main{width:min(1080px,92%);margin:auto}
+nav,.top,.actions,nav form,.brand{display:flex;align-items:center;gap:12px}
+nav{height:75px;gap:26px}
+nav form{margin-left:auto;gap:6px}
+nav input{width:145px}
+nav button,nav input{font-size:14px;padding:7px 13px;margin:0}
+a,.green,.identity,i,small{color:var(--accent);text-decoration:none;font-style:normal}
+.brand{font-size:21px;font-weight:750;color:#172f38;gap:5px;letter-spacing:-.6px}
+b{font-size:23px;line-height:34px;text-align:center;color:white;background:var(--accent);border-radius:10px;width:34px;margin-right:6px}
+main{padding:38px 0 64px}
+.top{justify-content:space-between;margin-bottom:24px}
+small{letter-spacing:1.7px;font-weight:650}
+h1{font-size:30px;margin-top:4px}
+h2{font-size:18px;font-weight:650;overflow-wrap:anywhere}
+.grid{display:grid;grid-template-columns:1.95fr 1fr;gap:24px}
+.panel{background:white;padding:26px 30px;border:1px solid var(--line);border-radius:15px;margin-bottom:18px;box-shadow:0 3px 6px #18384504;min-width:0}
+.pair{display:grid;grid-template-columns:3fr 2fr;gap:16px}
+label{display:block;font-weight:550;font-size:14px;margin-top:17px}
+input,select,textarea,button{font:inherit;border:1px solid #cddadd;border-radius:8px;padding:10px 13px;color:inherit}
+input,select,textarea{width:100%;margin-top:6px;font-weight:400;background:white}
+textarea{display:block;resize:vertical}
+:focus-visible{outline:2px solid #1e9589;outline-offset:2px}
+input:read-only,select:disabled{color:#405a65;background:#f6f9fa;opacity:1}
+.divide{padding-top:22px;margin-top:24px;border-top:1px solid #e6ecee}
+button{background:var(--accent);color:white;cursor:pointer;border-color:transparent;font-weight:600;padding-inline:22px}
+button:hover{filter:brightness(.93)}
+button:disabled{opacity:.55;cursor:default}
+.light{background:#edf4f4;color:#24504c}
+.actions{margin-top:22px;justify-content:flex-end}
+dl{display:grid;grid-template-columns:auto 1fr;gap:15px;margin:22px 0 8px}
+dt,p,time{color:#5e717b}
+dd{text-align:right;font-weight:600}
+p{font-size:14px;line-height:1.85;overflow-wrap:anywhere}
+p:last-child{margin-bottom:0}
+.notice,[role=alert]{padding:12px 15px;border-radius:8px;color:#845818;background:#fff5dd}
+[role=alert]{background:#ffeded;color:#943636}
+code,.entry{overflow-wrap:anywhere;font-size:14px}
+.entry{padding:11px 0;border-bottom:1px solid #e9eeee}
+time{margin-right:18px}
+strong{float:right;color:var(--accent)}
+pre{overflow:auto;background:#172c35;color:#d6e4e6;padding:16px;border-radius:10px}
+.plus{color:#86edb9}.minus{color:#ffb2a6}
+@media(max-width:760px){.grid,.pair{display:block}.identity{display:none}nav{gap:5px}nav input{width:95px}.panel{padding:20px}.brand{font-size:17px}main{padding-top:22px}h1{font-size:25px}}
