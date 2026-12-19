@@ -34,6 +34,7 @@ class FlowIT {
     static class Fakes {
         // 用测试信号控制结束时间，避免慢机器上抢占名额的断言依赖固定延迟。
         final Sinks.One<Void> allowEdit=Sinks.one(),second=Sinks.one(),third=Sinks.one();
+        final AtomicInteger aborted=new AtomicInteger();
         volatile boolean pause;
         final AtomicInteger starts=new AtomicInteger();
         /** 暂停自动领取，便于在真实数据库独立验证领取事务回滚。 */
@@ -67,6 +68,7 @@ class FlowIT {
                         case 3 -> action("create_file","{\"path\":\"tests/T.java\",\"content\":\"class T {}\"}");
                         default -> action("finish","{\"summary\":\"done\"}");
                     });
+                    if(input.description().equals("hang"))return Mono.<Action>never().doOnCancel(aborted::incrementAndGet);
                     if(input.description().equals("timeout"))return Mono.error(new java.util.concurrent.TimeoutException());
                     if(input.description().equals("escape"))return Mono.just(action("read_file","{\"path\":\"../secret\"}"));
                     if(n==1||input.description().equals("loop"))return Mono.just(action("read_file","{}"));
@@ -304,6 +306,31 @@ class FlowIT {
         var job=new Store(store.db,store.tx).claim().block();
         assertEquals(id,job.id());
         return job;
+    }
+
+    /** 验证零次启动、停止占位、迟到成功和重启结算。 */
+    @Test void cancelRace()throws Exception{
+        Job running=streamJob("running");
+        try{
+            var queued=store.create(command("queued").validate(),"LOCAL","a".repeat(40)).block().job();
+            for(int i=0;i<2;i++){
+                var ended=store.cancel(queued.id()).block();
+                assertEquals("CANCELED",ended.status());
+                assertEquals(0,ended.attempt());
+            }
+            assertEquals("STOPPING",store.cancel(running.id()).block().status());
+            var gate=Sinks.<Void>one();
+            var done=runner.finish(running,new Runner.Result("late",null),gate.asMono()).toFuture();
+            assertEquals(running.id(),store.active().block().id());
+            gate.tryEmitEmpty();
+            done.get(5,java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals("CANCELED",store.get(running.id()).block().status());
+            assertThrows(Failure.class,()->store.diff(running.id()).block());
+            assertNull(store.active().block());
+            var next=streamJob("restart");
+            runner.interrupt(next).block();
+            assertEquals("INTERRUPTED",store.get(next.id()).block().reason());
+        }finally{fakes.pause=false;}
     }
 
     /** 走真实 HTTP 流，逐条解码而不聚合整个响应。 */
@@ -622,6 +649,15 @@ class FlowIT {
         assertEquals(List.of("Greeting.java","tests/T.java"),PatchStats.parse(store.diff(multiId).block()).stream()
             .map(PatchStats::path).toList());
         post("",multi).expectStatus().isOk().expectBody().jsonPath("$.id").isEqualTo(""+multiId);
+        // 模型还没有发出完整工具参数时取消，另用真实五秒截止时间验证停止订阅。
+        long hanging=create(command("hang"));
+        for(int n=0;n<150&&store.events(hanging,0).filter(e->e.call()!=null).count().block()==0;n++)Thread.sleep(100);
+        post("/"+hanging+"/cancel",Map.of()).expectStatus().isOk().expectBody().jsonPath("$.status").isEqualTo("STOPPING");
+        assertEquals("CANCELED",waitFor(hanging).status());
+        runner.timeoutSeconds=5;
+        try{assertEquals("TIMEOUT",waitFor(create(command("hang"))).reason());}
+        finally{runner.timeoutSeconds=300;}
+        assertEquals(2,fakes.aborted.get());
         long pending=create(command("pending"));
         assertEquals("PENDING_REVIEW",waitFor(pending).status());
         

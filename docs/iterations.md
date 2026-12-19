@@ -216,3 +216,7 @@ Pop-Location
 **最终回归**　`.local/i05final.log` 记录 BUILD SUCCESS 与 I01 OK 163 dependencies。前端类型检查、构建、4 项 Vitest、19 项后端单测、16 项集成测试通过，含空库和 V2 历史升级。未启用可选的 PublicGitIT、CloudIsolationIT。Chrome 再次通过 #286 断网重连和 #288 日志验收。#286 同时另开 HTTP 订阅，每收 3 条断开，11 次订阅拼接为连续序号 1～33。5 个空闲订阅共用最多 4 个连接，15.42 秒完成无序号注释心跳测试。回归后 Docker 引擎不可用，未再次查询测试库，以上实库统计取自首轮。未另采集峰值占位和端到端耗时 P95。
 
 **后续**　I05 四项验收均通过。下轮按 [I06](plans/I06-lifecycle.md) 处理 AC06～AC09 的取消、超时和重启恢复，再进行 2 核 4 GB 轻量负载验收和演示。
+
+## I06 · 2026-12-19
+
+执行 scripts/setup.ps1、mvnw.cmd -B -ntp -f server/pom.xml clean verify -Dit.test=FlowIT、web 的 typecheck 和 test。19 单测、10 实库集成和 4 前端测试通过。替身模型等待时 #336 取消、#337 五秒超时，订阅各取消一次。重复取消队首保持零代次，延迟清理期间占位，迟到补丁未发布。恢复调用验证 INTERRUPTED。FIFO #326～328 交接 1014、1025 ms。详见本机 .local/i06b.log。历史 M01～M04 记录保留。真实模型、升级、完整构建和负载随 I09 复核，尚未验证指定 Linux 拓扑和强杀 Java 后的所有恢复场景。

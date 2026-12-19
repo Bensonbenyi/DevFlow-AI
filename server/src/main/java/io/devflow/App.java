@@ -103,7 +103,7 @@ record Job(long id,int attempt,Command input,String source,String sha,String sta
     /** STOPPING 尚未清理完工作区，只有明确完成结算才能结束事件流或等待。 */
     boolean settled(){
         return switch(status){
-            case "PENDING_REVIEW","ACCEPTED","REJECTED","FAILED" -> true;
+            case "PENDING_REVIEW","ACCEPTED","REJECTED","FAILED","CANCELED" -> true;
             default -> false;
         };
     }

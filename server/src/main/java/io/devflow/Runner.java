@@ -24,6 +24,8 @@ class Runner implements ExecutionRunner {
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(Runner.class);
     final WorkerRuntime runtime;
     volatile boolean ready;
+    @org.springframework.beans.factory.annotation.Value("${devflow.timeout-seconds:300}")
+    long timeoutSeconds=300;
     /** 注入仓库、存储和 Agent 适配器。 */
     Runner(Store store,Repositories repos,AgentAdapter agent,WorkerRuntime runtime){
         this.runtime=runtime;
@@ -34,7 +36,21 @@ class Runner implements ExecutionRunner {
     @Scheduled(fixedDelay=1000)
     public Mono<Void> tick(){
         return Mono.defer(()->ready?store.claim().flatMap(this::run):
-            store.active().flatMap(this::interrupt).then(Mono.fromRunnable(()->ready=true)));
+            recover().then(Mono.fromRunnable(()->ready=true)));
+    }
+    /** 先检查本实例全部带标签容器，按完整名称和代次复核后才清理。 */
+    private Mono<Void> recover(){
+        return Mono.fromCallable(()->ContainerSession.docker("ps","-a","--format","{{.Names}}",
+            "--filter=label=devflow.instance="+runtime.instance)).subscribeOn(IO)
+            .flatMapMany(names->reactor.core.publisher.Flux.fromStream(names.lines()))
+            .filter(name->name.matches("devflow-"+runtime.instance+"-[0-9]+-[0-9]+"))
+            .concatMap(name->{
+                String[] parts=name.substring(runtime.instance.length()+9).split("-");
+                long id=Long.parseLong(parts[0]);
+                int attempt=Integer.parseInt(parts[1]);
+                return new ContainerSession(runtime,id,attempt).cleanup()
+                    .then(cleanup(repos.root.resolve("work").resolve(id+"-"+attempt)));
+            }).then(store.active().flatMap(this::interrupt));
     }
     /** 兼容升级前尚未回收的 I02 本机临时目录。 */
     Path directory(Job j){return repos.root.resolve("work").resolve(j.id()+"-"+j.attempt());}
@@ -62,7 +78,7 @@ class Runner implements ExecutionRunner {
     /** 按剩余总时限准备、编辑和检查文件，清理成功后才发布。 */
     public Mono<Void> run(Job j){
         var workspace=new ContainerSession(runtime,j.id(),j.attempt());
-        Duration remaining=Duration.between(Instant.now(),j.startedAt().plusSeconds(300));
+        Duration remaining=Duration.between(Instant.now(),j.startedAt().plusSeconds(timeoutSeconds));
         Mono<Result> execution=Mono.fromCallable(()->{
             if(j.input().directory())repos.allowed(j.input());
             var files=snapshot(repos.cache(j.input().repoId()),j.sha(),j.input());
@@ -74,16 +90,25 @@ class Runner implements ExecutionRunner {
                 .then(store.event(j,"phase","CHECK"))
                 .then(Mono.fromCallable(()->new Result(workspace.collect(),null))
                     .subscribeOn(IO).onErrorMap(e->!(e instanceof Failure),e->new Failure("ARTIFACT_FAILED"))));
-        return (remaining.isNegative()?Mono.<Result>error(new Failure("TIMEOUT")):execution.timeout(remaining))
+        // 以已提交的停止记录为信号，同时取消模型订阅和后续工具调用。
+        Mono<Result> canceled=reactor.core.publisher.Flux.interval(Duration.ZERO,Duration.ofMillis(200))
+            .onBackpressureDrop().concatMap(t->store.get(j.id()),1)
+            .filter(active->active.attempt()==j.attempt()&&active.status().equals("STOPPING"))
+            .next().map(active->new Result(null,active.reason()));
+        return Mono.firstWithSignal(canceled,(remaining.isNegative()?Mono.<Result>error(new Failure("TIMEOUT")):execution.timeout(remaining)))
             .onErrorResume(e->Mono.just(new Result(null,e instanceof Failure?e.getMessage():e instanceof TimeoutException?"TIMEOUT":"AGENT_FAILED")))
-            .flatMap(result->finish(j,result,workspace.cleanup()));
+            .flatMap(result->finish(j,result,workspace.cleanup()))
+            .doOnCancel(()->workspace.cleanup().subscribe());
     }
 
     /** 清理和停止记录互不等待。即使写库报错也必须等清理结束，且两者成功才允许结算。 */
     Mono<Void> finish(Job j,Result result,Mono<Void> cleanup){
         Mono<Job> state="TIMEOUT".equals(result.error())?stop(j):Mono.just(j);
         return Mono.zipDelayError(cleanup.thenReturn(true),state)
-            .flatMap(pair->settle(pair.getT2(),result))
+            .flatMap(pair->{
+                Job current=pair.getT2();
+                return settle(current,current.reason()==null?result:new Result(null,current.reason()));
+            })
             .onErrorResume(error->{
                 // 保留名额，避免把未知的数据库或清理状态当作已完成。日志不记录异常正文。
                 LOG.error("任务结算中止 task={} attempt={} type={}，请核对名额和任务状态",
@@ -106,7 +131,7 @@ class Runner implements ExecutionRunner {
         return Mono.defer(()->store.stopping(j)).onErrorResume(error->{
             LOG.warn("停止记录待核对 task={} attempt={} type={}",j.id(),j.attempt(),category(error));
             return Mono.defer(()->owner(j)).flatMap(active->{
-                if("STOPPING".equals(active.status())&&"TIMEOUT".equals(active.reason()))return Mono.just(active);
+                if("STOPPING".equals(active.status()))return Mono.just(active);
                 if(!"RUNNING".equals(active.status()))return Mono.error(new Failure("STATE_CONFLICT"));
                 if(temporary(error))return store.stopping(active);
                 return Mono.error(error);
@@ -119,6 +144,9 @@ class Runner implements ExecutionRunner {
         return Mono.defer(()->store.settle(j,result.patch(),result.error())).onErrorResume(error->{
             LOG.warn("结算待核对 task={} attempt={} type={}",j.id(),j.attempt(),category(error));
             return Mono.defer(()->owner(j)).flatMap(active->{
+                // 成功回调与停止并发时丢弃候选补丁。
+                if("STOPPING".equals(active.status())&&"RUNNING".equals(j.status()))
+                    return store.settle(active,null,active.reason());
                 if(error instanceof Failure||!active.status().equals(j.status()))
                     return Mono.<Void>error(new Failure("STATE_CONFLICT"));
                 String reason=result.error()==null?"ARTIFACT_FAILED":result.error();

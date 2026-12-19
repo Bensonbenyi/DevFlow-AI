@@ -33,6 +33,7 @@ class Api {
         /** 把长整型任务号转换为字符串并计算允许的操作。 */
         View(Job j){this(""+j.id(),"local",j.source(),j.sha(),j.input(),j.status(),j.phase(),j.version(),j.seq(),
             j.createdAt(),j.reason(),j.reviewer(),j.comment(),switch(j.status()){
+                case "QUEUED","RUNNING" -> List.of("cancel");
                 case "PENDING_REVIEW" -> List.of("download","review");
                 case "ACCEPTED","REJECTED" -> List.of("download");
                 default -> List.of();
@@ -57,6 +58,10 @@ class Api {
     /** 按本机身份查询任务快照。 */
     @GetMapping("/tasks/{id}")
     Mono<View> detail(@PathVariable long id){return store.get(id).map(View::new);}
+
+    /** 取消请求提交后由执行器独立完成清理。 */
+    @PostMapping("/tasks/{id}/cancel")
+    Mono<View> cancel(@PathVariable long id){return store.cancel(id).map(View::new);}
 
     /** 按游标分批发送已提交事件，空闲发送心跳，读到终态后关闭。 */
     @GetMapping(value="/tasks/{id}/events",produces=MediaType.TEXT_EVENT_STREAM_VALUE)

@@ -70,6 +70,12 @@ watch(()=>task.value?.status==='PENDING_REVIEW'?task.value.id:undefined,(id,_,cl
   cleanup(()=>clearInterval(timer))
 })
 watch(()=>route.params.id,onTaskChange,{immediate:true})
+/** 停止后继续订阅直到服务端完成回收。 */
+async function cancelTask(id:string){
+  busy.value=true
+  try{await api('/tasks/'+id+'/cancel',{});await load(id,false)}
+  catch(e){fail(e)}finally{busy.value=false}
+}
 /** 提交一次验收决定并重新加载完整历史。 */
 async function review(decision:string){
   const id=task.value?.id
@@ -112,7 +118,8 @@ async function review(decision:string){
 <section class="panel"><h2>提交前确认</h2><p>仅发送获准提供给模型的文件和任务要求。文件须为 UTF-8 文本，最大 32 KiB。</p><p>从分支最新提交提取文件，忽略未提交改动。生成的补丁需手动应用和验证。</p></section></aside>
 </div>
 <template v-if="task">
-<section class="panel"><strong>{{describe(task.status)}}{{task.reason ? " · "+describe(task.reason) : ""}}</strong>
+<section class="panel"><strong>{{describe(task.status)}}{{task.reason && task.reason!==task.status ? " · "+describe(task.reason) : ""}}</strong>
+<button v-if="task.actions.includes('cancel')" :disabled="busy" @click="cancelTask(task.id)">取消任务</button>
 <h2>{{task.input.title}}</h2><p>{{task.input.description}}</p><p>{{task.input.acceptanceCriteria}}</p>
 <code>{{task.source}} · {{task.input.repoId}} / {{task.input.branch}} / {{task.input.scope==='directory'?'项目目录':task.input.file}}<br>{{task.sha}}</code>
 <p v-if="task.comment">验收意见　{{task.comment}}</p></section>

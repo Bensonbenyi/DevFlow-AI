@@ -113,7 +113,8 @@ final class ContainerSession implements ToolSession {
         String patch=java.nio.charset.StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
         Command.safe(patch);
         process.getOutputStream().close();
-        if(!process.waitFor(10,TimeUnit.SECONDS)||process.exitValue()!=0||channel.in().read()!=-1)
+        if(!process.waitFor(10,TimeUnit.SECONDS)||process.exitValue()!=0)throw new Failure("AGENT_FAILED");
+        if(channel.in().read()!=-1)
             throw new Failure("ARTIFACT_FAILED");
         Failure.require(!patch.isBlank(),"NO_CHANGES");
         return patch;
@@ -133,6 +134,7 @@ final class ContainerSession implements ToolSession {
         String cid=owned();
         if(!cid.isEmpty()){
             if(!cid.matches("[0-9a-f]{64}"))throw new IOException();
+            docker("stop","--time=10",cid);
             docker("rm","-f","-v",cid);
             if(!owned().isEmpty())throw new IOException();
         }

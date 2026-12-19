@@ -227,6 +227,24 @@ class Store {
             }catch(Exception e){return Mono.error(e);}
         });
     }
+    /** 通过行锁串行化领取和取消，重复取消返回首次结果。 */
+    Mono<Job> cancel(long id){
+        return db.sql("select * from tasks where id=:id for update").bind("id",id).map(Store::map).one()
+            .switchIfEmpty(Mono.error(new Failure(404,"NOT_FOUND"))).flatMap(j->{
+                if(Set.of("STOPPING","CANCELED").contains(j.status()))return Mono.just(j);
+                boolean queued=j.status().equals("QUEUED");
+                if(!queued&&!j.status().equals("RUNNING"))return Mono.error(new Failure(409,"STATE_CONFLICT"));
+                return db.sql("""
+                    update tasks set status=:s,reason='CANCELED',
+                    phase=case when :q then 'DONE' else phase end,
+                    finished_at=case when :q then clock_timestamp() else finished_at end
+                    where id=:id and status=:old and attempt=:a and version=:v returning *
+                    """).bind("s",queued?"CANCELED":"STOPPING").bind("q",queued).bind("id",id)
+                    .bind("old",j.status()).bind("a",j.attempt()).bind("v",j.version()).map(Store::map).one()
+                    .switchIfEmpty(Mono.error(new Failure(409,"STATE_CONFLICT")))
+                    .flatMap(next->event(next,"status",next.status()).then(get(id)));
+            }).as(tx::transactional);
+    }
     /** 超时先保存停止原因，重启时按该原因清理并释放名额。 */
     Mono<Job> stopping(Job j){
         return db.sql("""
@@ -248,14 +266,14 @@ class Store {
 
     /** 校验代次与版本，同时提交结果、事件、产物和名额释放。 */
     private Mono<Void> commitResult(Job j,String patch,String reason){
-        String status=reason==null?"PENDING_REVIEW":"FAILED";
+        String status=reason==null?"PENDING_REVIEW":"CANCELED".equals(reason)?"CANCELED":"FAILED";
         return get(j.id()).flatMap(current->db.sql("""
             update tasks set status=:s,reason=nullif(:r,''),phase='DONE',finished_at=clock_timestamp() where id=:id and attempt=:a
             and status=:expected and version=:version returning *
             """).bind("id",j.id()).bind("a",j.attempt()).bind("s",status).bind("r",reason==null?"":reason)
             .bind("expected",j.status()).bind("version",current.version()).map(Store::map).one()).switchIfEmpty(Mono.error(new Failure(409,"STATE_CONFLICT")))
             .flatMap(done->(reason==null?artifact(j.id(),patch):Mono.<Void>empty())
-                .then(event(done,"status",reason==null?status:status+" / "+reason))
+                .then(event(done,"status",reason==null||status.equals(reason)?status:status+" / "+reason))
                 .then(db.sql("update execution_slots set task_id=null,attempt=null where task_id=:id and attempt=:a")
                     .bind("id",j.id()).bind("a",j.attempt()).fetch().rowsUpdated().map(Store::one))).then().as(tx::transactional);
     }
