@@ -27,7 +27,6 @@ class Runner implements ExecutionRunner {
         this.store=store;this.repos=repos;this.agent=agent;
     }
 
-    // Spring owns the subscription. Fixed delay waits for settlement before the next poll.
     /** 首次轮询处理遗留任务，以后等待本轮结算结束再查名额。 */
     @Scheduled(fixedDelay=400)
     public Mono<Void> tick(){
@@ -43,49 +42,45 @@ class Runner implements ExecutionRunner {
     /** 不跟随链接，清理失败时保留名额并重试。 */
     static Mono<Void> cleanup(Path dir){
         return Mono.<Void>fromRunnable(()->{
-            synchronized(dir){
-                try{
-                    if(Files.exists(dir,LinkOption.NOFOLLOW_LINKS)){
-                        List<Path> files;
-                        try(var paths=Files.walk(dir)){files=paths.sorted(Comparator.reverseOrder()).toList();}
-                        for(Path path:files){
-                            if(java.io.File.separatorChar=='\\'&&Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS))
-                                Files.setAttribute(path,"dos:readonly",false,LinkOption.NOFOLLOW_LINKS);
-                            Files.deleteIfExists(path);
-                        }
+            try{
+                if(Files.exists(dir,LinkOption.NOFOLLOW_LINKS)){
+                    List<Path> files;
+                    try(var paths=Files.walk(dir)){files=paths.sorted(Comparator.reverseOrder()).toList();}
+                    for(Path path:files){
+                        if(java.io.File.separatorChar=='\\'&&Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS))
+                            Files.setAttribute(path,"dos:readonly",false,LinkOption.NOFOLLOW_LINKS);
+                        Files.deleteIfExists(path);
                     }
-                }catch(Exception e){throw new Failure("CLEANUP_FAILED");}
-            }
+                }
+            }catch(Exception e){throw new Failure("CLEANUP_FAILED");}
         }).subscribeOn(IO).retryWhen(Retry.fixedDelay(Long.MAX_VALUE,Duration.ofSeconds(2)));
     }
     record Result(String patch,String error){}
     /** 按剩余总时限准备、编辑和检查文件，清理成功后才发布。 */
     public Mono<Void> run(Job j){
-        Path dir=directory(j),file=dir.resolve(j.input().file());
+        var workspace=new Workspace(directory(j),j.input().file());
+        Path dir=workspace.dir,file=workspace.file;
         Duration remaining=Duration.between(Instant.now(),j.createdAt().plusSeconds(120));
-        Mono<Result> execution=Mono.fromCallable(()->{
-            synchronized(dir){
-                String original=read(repos.cache(j.input().repoId()),j.sha(),j.input().file());
-                Files.createDirectories(file.getParent());
-                Files.writeString(file,original,StandardOpenOption.CREATE_NEW);
-                git(dir,"init","--template=");
-                git(dir,"add","--",j.input().file());
-                return original;
-            }
-        }).subscribeOn(IO).onErrorMap(e->new Failure("PREPARE_FAILED"))
+        Mono<Result> execution=Mono.fromCallable(()->workspace.access(()->{
+            String original=read(repos.cache(j.input().repoId()),j.sha(),j.input().file());
+            Files.createDirectories(file.getParent());
+            Files.writeString(file,original,StandardOpenOption.CREATE_NEW);
+            git(dir,"init","--template=");
+            git(dir,"add","--",j.input().file());
+            return original;
+        })).subscribeOn(IO).onErrorMap(e->new Failure("PREPARE_FAILED"))
             .flatMap(original->store.event(j,"phase","EDIT")
-                .then(agent.run(j,file,msg->store.event(j,"log",msg)))
+                .then(agent.run(j,workspace,call->store.event(j,"log",call.summary(),call)))
                 .then(store.event(j,"phase","CHECK"))
-                .then(Mono.fromCallable(()->{
-                    synchronized(dir){return new Result(patch(dir,file,original),null);}
-                }).subscribeOn(IO).onErrorMap(e->!(e instanceof Failure),e->new Failure("ARTIFACT_FAILED"))));
+                .then(Mono.fromCallable(()->workspace.access(()->new Result(patch(dir,file,original),null)))
+                    .subscribeOn(IO).onErrorMap(e->!(e instanceof Failure),e->new Failure("ARTIFACT_FAILED"))));
         return (remaining.isNegative()?Mono.<Result>error(new Failure("TIMEOUT")):execution.timeout(remaining))
             .onErrorResume(e->Mono.just(new Result(null,e instanceof Failure?e.getMessage():e instanceof TimeoutException?"TIMEOUT":"AGENT_FAILED")))
             .flatMap(result->{
                 Mono<Job> state="TIMEOUT".equals(result.error())?
                     store.stopping(j).retryWhen(Retry.fixedDelay(Long.MAX_VALUE,Duration.ofSeconds(2))
                         .filter(e->!(e instanceof Failure))):Mono.just(j);
-                return state.flatMap(current->cleanup(dir)
+                return state.flatMap(current->Mono.fromRunnable(workspace::close).subscribeOn(IO).then(cleanup(dir))
                     .then(store.settle(current,result.patch(),result.error()))
                     .onErrorResume(e->store.active().filter(active->active.id()==j.id()&&active.attempt()==j.attempt())
                         .flatMap(active->store.settle(active,null,result.error()==null?"ARTIFACT_FAILED":result.error()))

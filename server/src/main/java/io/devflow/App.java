@@ -63,7 +63,7 @@ record Command(String requestId,String repoId,String branch,String file,String d
         Failure.require(agent==null || agent.equals("builtin"),"UNKNOWN_AGENT");
         Failure.require(requestId!=null && requestId.matches("[a-zA-Z0-9_-]{1,80}") &&
             description!=null && !description.isBlank() && description.length()<=4000 &&
-            acceptanceCriteria!=null && !acceptanceCriteria.isBlank() && acceptanceCriteria.length()<=4000,"INVALID_INPUT");
+            acceptanceCriteria!=null && !acceptanceCriteria.isBlank() && acceptanceCriteria.length()<=1000,"INVALID_INPUT");
         Failure.require(file!=null && file.length()<=220 &&
             file.matches("[\\p{L}0-9_][\\p{L}0-9_. /-]*") &&
             !file.matches("(?i).*(\\.(pem|key|pfx|p12|env)|id_rsa|id_ed25519|credentials|secrets?)$"),"INVALID_PATH");
@@ -75,5 +75,13 @@ record Command(String requestId,String repoId,String branch,String file,String d
     }
 }
 record Job(long id,int attempt,Command input,String source,String sha,String status,String phase,
-           long version,long seq,java.time.Instant createdAt,String reason,String reviewer,String comment) {}
-record Event(String taskId,long seq,int attempt,int v,String type,String message,java.time.Instant at) {}
+           long version,long seq,java.time.Instant createdAt,String reason,String reviewer,String comment) {
+    /** STOPPING 尚未清理完工作区，只有明确完成结算才能结束事件流或等待。 */
+    boolean settled(){
+        return switch(status){
+            case "PENDING_REVIEW","ACCEPTED","REJECTED","FAILED" -> true;
+            default -> false;
+        };
+    }
+}
+record Event(String taskId,long seq,int attempt,int v,String type,String message,java.time.Instant at,ModelCall call) {}

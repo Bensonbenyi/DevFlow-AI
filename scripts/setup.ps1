@@ -1,4 +1,4 @@
-# 初始化数据库、执行独立迁移并准备本机演示仓库。
+﻿# 初始化数据库、执行独立迁移并准备本机演示仓库。
 . "$PSScriptRoot/env.ps1"
 Invoke-Checked docker compose --env-file .local/db.env up -d --wait
 $env:FLYWAY_USER='flow_migrate'

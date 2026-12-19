@@ -41,7 +41,7 @@ class PublicGitIT {
                 .expectStatus().isCreated().expectBody(Api.View.class).returnResult().getResponseBody();
             long id=Long.parseLong(response.id());
             var task=Flux.interval(Duration.ofMillis(150)).concatMap(i->store.get(id))
-                .filter(j->!"RUNNING".equals(j.status())).next().block(Duration.ofSeconds(30));
+                .filter(Job::settled).next().block(Duration.ofSeconds(30));
             assertEquals("REMOTE",task.source());
             assertEquals("PENDING_REVIEW",task.status(),task.reason());
             assertEquals(task.sha(),Repositories.git(repos.cache("cloud"),"rev-parse","refs/keep/"+task.sha()).strip());

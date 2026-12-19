@@ -62,15 +62,36 @@ class Store {
     }
     /** 在代次与状态匹配时分配序号并写入事件。 */
     Mono<Void> event(Job j,String type,String message){
+        return event(j,type,message,null);
+    }
+    /** 步骤、结果与日志共用一行，保证事件回放和统计一致。 */
+    Mono<Void> event(Job j,String type,String message,ModelCall call){
         return db.sql("""
             with changed as (
               update tasks set seq=seq+1,version=version+1,updated_at=now(),
                 phase=case when :kind='phase' then :msg else phase end
               where id=:id and attempt=:a and status=:status returning id,seq,attempt)
-            insert into task_events(task_id,seq,attempt,type,message)
-            select id,seq,attempt,:kind,:msg from changed
+            insert into task_events(task_id,seq,attempt,type,message,call_step,call_outcome,reported_model,total_tokens,tool_name,elapsed_ms)
+            select id,seq,attempt,:kind,:msg,:step,:outcome,:model,:tokens,:tool,:elapsed from changed
             """).bind("kind",type).bind("msg",message).bind("id",j.id()).bind("a",j.attempt()).bind("status",j.status())
+            .bind("step",parameter(Integer.class,call==null?null:call.step()))
+            .bind("outcome",parameter(String.class,call==null?null:call.outcome()))
+            .bind("model",parameter(String.class,call==null?null:call.reportedModel()))
+            .bind("tokens",parameter(Integer.class,call==null?null:call.totalTokens()))
+            .bind("tool",parameter(String.class,call==null?null:call.tool()))
+            .bind("elapsed",parameter(Long.class,call==null?null:call.elapsedMs()))
             .fetch().rowsUpdated().map(Store::one).then();
+    }
+    /** R2DBC 绑定空值时需要提供数据库驱动能识别的类型。 */
+    static <T> Object parameter(Class<T> type,T value){
+        return value==null?io.r2dbc.spi.Parameters.in(type):value;
+    }
+    /** 读取逐轮数据，兼容 V1 以及不涉及模型的状态和阶段事件。 */
+    static ModelCall call(Readable row){
+        Integer step=row.get("call_step",Integer.class);
+        return step==null?null:new ModelCall(step,row.get("call_outcome",String.class),
+            row.get("reported_model",String.class),row.get("total_tokens",Integer.class),
+            row.get("tool_name",String.class),row.get("elapsed_ms",Long.class));
     }
     /** 条件写入必须恰好影响一行。 */
     static long one(long n){if(n!=1) throw new Failure(409,"STATE_CONFLICT"); return n;}
@@ -79,7 +100,7 @@ class Store {
         return db.sql("select * from task_events where task_id=:id and seq>:cursor order by seq limit 64")
             .bind("id",id).bind("cursor",cursor).map(r->new Event(""+id,r.get("seq",Long.class),
                 r.get("attempt",Integer.class),r.get("v",Integer.class),r.get("type",String.class),
-                r.get("message",String.class),r.get("at",OffsetDateTime.class).toInstant())).all();
+                r.get("message",String.class),r.get("at",OffsetDateTime.class).toInstant(),call(r))).all();
     }
     /** 保存 UTF-8 补丁、字节数与 SHA-256 摘要。 */
     Mono<Void> artifact(long id,String patch){

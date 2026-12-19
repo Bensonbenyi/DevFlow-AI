@@ -37,4 +37,23 @@
 | GET /tasks/{id}/diff | 文本补丁，增加 `?download=true` 下载附件。无补丁返回 404 |
 | POST /tasks/{id}/review | `{"decision":"ACCEPT","comment":""}` 或 `{"decision":"REJECT","comment":"缺少边界处理"}`。重复操作返回 409 |
 
-错误示例为 `{"code":"BUSY","message":"已有任务执行中，请稍后重试"}`。输入错误返回 400，仓库越权或跨域写入返回 403，记录不存在返回 404，数据库不可用或缺少密钥返回 503。
+错误示例为 `{"code":"BUSY","message":"已有任务执行中，请稍后重试"}`。输入错误返回 400，仓库越权或跨域写入返回 403，记录不存在返回 404，数据库不可用或缺少密钥返回 503，未预期内部异常返回 500。
+
+## V2 迁移后的调用记录
+
+任务说明为 1～4,000 字，验收条件为 1～1,000 字，按浏览器和 Java 的 UTF-16 长度校验。验收意见仍独立限制为 1,000 字。
+
+V1 迁移建立任务、事件、补丁和执行名额，已发布的 SQL 保持原校验值。V2 为 task_events 增加可空列。tasks.model 始终表示请求目标，事件中的 reported_model 表示实际返回标识。旧记录没有结构化数据，继续按原文回放，不从字符串推断用量。
+
+新 SSE 日志包含可选的 `call` 对象，字段为 step、outcome、reportedModel、totalTokens、tool、elapsedMs。每轮先写 STARTED，再写 OK、NO_MATCH 或失败码。次数按 STARTED 统计，表示平台发起的尝试。中断可能没有对应结果。用量未知时保留空值，不能据此推断账单。以下查询仅汇总有结构化记录的任务。
+
+```sql
+-- 按执行代次统计发起次数、提供用量的轮数和已知 token 总数。
+select task_id, attempt,
+       count(*) filter (where call_outcome = 'STARTED') as calls,
+       count(total_tokens) as measured_calls,
+       sum(total_tokens) as known_tokens
+from task_events
+where call_step is not null
+group by task_id, attempt;
+```

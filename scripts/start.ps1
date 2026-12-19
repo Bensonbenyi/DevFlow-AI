@@ -1,4 +1,4 @@
-# 在前台运行同源应用，适用于本机调试。
+﻿# 在前台运行同源应用，适用于本机调试。
 . "$PSScriptRoot/env.ps1"
 Invoke-Checked docker compose --env-file .local/db.env up -d --wait
 $jar='server/target/devflow-1.0.0.jar'

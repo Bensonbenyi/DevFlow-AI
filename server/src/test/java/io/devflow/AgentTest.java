@@ -73,13 +73,61 @@ class AgentTest {
     @Test void limits(){
         assertThrows(Failure.class,()->new GlmClient("",false));
         AtomicBoolean cancelled=new AtomicBoolean();
-        Session never=result->Mono.<Action>never().doOnCancel(()->cancelled.set(true));
+        var subscriptions=new AtomicInteger();
+        Session never=result->Mono.<Action>never().doOnSubscribe(subscription->subscriptions.incrementAndGet())
+            .doOnCancel(()->cancelled.set(true));
         var agent=new BuiltinAgentAdapter(c->never);
-        StepVerifier.withVirtualTime(()->agent.round(never,null,null,1,false,""))
+        StepVerifier.withVirtualTime(()->agent.round(never,null,call->Mono.empty(),1,false,""))
             .thenAwait(Duration.ofSeconds(61)).expectErrorMessage("TIMEOUT").verify();
         assertTrue(cancelled.getAndSet(false));
-        StepVerifier.create(agent.round(never,null,null,1,false,"")).thenCancel().verify();
+        // 等开始事件完成并真正订阅模型流后再取消，避免仅取消事件写入。
+        StepVerifier.create(agent.round(never,null,call->Mono.empty(),1,false,""))
+            .then(()->assertEquals(2,subscriptions.get())).thenCancel().verify();
         assertTrue(cancelled.get());
+    }
+    /** 验收条件与说明分别按 1,000 和 4,000 个 UTF-16 单元校验，与浏览器一致。 */
+    @Test void inputLimits(){
+        String description="说".repeat(4000),criteria="验".repeat(1000);
+        assertEquals(criteria,new Command("1","r","main","f",description,criteria,null).validate().acceptanceCriteria());
+        for(String invalid:List.of("", "  ",criteria+"超"))
+            assertThrows(Failure.class,()->new Command("1","r","main","f",description,invalid,null).validate());
+        assertThrows(Failure.class,()->new Command("1","r","main","f",description+"超",criteria,null).validate());
+    }
+
+    /** 清理必须等待在途写入，关闭后重试也不能重建已经回收的目录。 */
+    @Test void workspaceClose(@TempDir Path root)throws Exception{
+        var workspace=new Workspace(Files.createDirectory(root.resolve("work")),"a.txt");
+        var entered=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
+        var closing=new CountDownLatch(1);
+        try(var pool=Executors.newVirtualThreadPerTaskExecutor()){
+            var writer=pool.submit(()->workspace.access(()->{
+                entered.countDown();
+                assertTrue(release.await(5,TimeUnit.SECONDS));
+                return Files.writeString(workspace.file,"done");
+            }));
+            assertTrue(entered.await(5,TimeUnit.SECONDS));
+            var cleaner=pool.submit(()->{
+                closing.countDown();
+                workspace.close();
+                Runner.cleanup(workspace.dir).block(Duration.ofSeconds(5));
+            });
+            assertTrue(closing.await(5,TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class,()->cleaner.get(100,TimeUnit.MILLISECONDS));
+            release.countDown();
+            assertEquals(workspace.file,writer.get());
+            cleaner.get();
+            assertThrows(InterruptedException.class,()->workspace.access(()->Files.createDirectories(workspace.dir)));
+            assertFalse(Files.exists(workspace.dir));
+        }
+    }
+
+    /** 核对未预期异常不会把内部异常正文返回给调用方。 */
+    @Test void unexpectedError(){
+        var response=new Api(null,null,null,null).error(new NullPointerException("private input"));
+        assertEquals(500,response.getStatusCode().value());
+        assertEquals("INTERNAL_ERROR",response.getBody().get("code"));
+        assertFalse(response.getBody().toString().contains("private input"));
     }
     /** 用不可达的 R2DBC 地址验证创建失败时不会获取仓库或写本地文件。 */
     @Test void offline(@TempDir Path dir){

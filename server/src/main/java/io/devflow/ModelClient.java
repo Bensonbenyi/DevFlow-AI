@@ -15,7 +15,7 @@ import reactor.core.publisher.Mono;
 import tools.jackson.databind.*;
 import tools.jackson.databind.json.JsonMapper;
 
-record Action(String name,JsonNode args,String model,int tokens) {}
+record Action(String name,JsonNode args,String model,Integer tokens) {}
 interface Session {
     /** 提交上一轮结果并返回一个候选动作。 */
     Mono<Action> next(String result);
@@ -102,7 +102,10 @@ class GlmClient implements ModelClient {
                         Failure.require(previous.id()!=null&&!previous.id().isBlank()&&ids.add(previous.id()),"AGENT_FAILED");
                         history.add(assistant);
                         var meta=response.getMetadata();
-                        return new Action(previous.name(),JSON.readTree(previous.arguments()),reportedModel.get(),meta.getUsage().getTotalTokens());
+                        Integer tokens=meta.getUsage()==null?null:meta.getUsage().getTotalTokens();
+                        // SDK 在缺失用量时也可能返回零，不能按真实零消耗记账。
+                        return new Action(previous.name(),JSON.readTree(previous.arguments()),reportedModel.get(),
+                            tokens!=null&&tokens>0?tokens:null);
                     }));
                 }).onErrorMap(e->{
                     // 仅记录异常类型，避免 SDK 错误正文包含凭据或会话。

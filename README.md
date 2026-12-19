@@ -19,7 +19,7 @@
 .\scripts\restart.ps1
 ```
 
-- setup 首次创建 `.env`、随机本机数据库密码文件 `.local/db.env` 和独立示例仓库，初始化 PostgreSQL 17.12。Compose 端口仅映射到 127.0.0.1 的 55437。Flyway 用 flow_migrate 分别迁移 devflow 和 devflow_test，程序只用 flow_app。再次执行不会重建数据。已有卷必须保留配套的 db.env。
+- setup 首次创建 `.env`、随机本机数据库密码文件 `.local/db.env` 和独立示例仓库，初始化 PostgreSQL 17.12。Compose 端口仅映射到 127.0.0.1 的 55437。Flyway 用 flow_migrate 分别迁移 devflow 和 devflow_test，程序只用 flow_app。再次执行不会重建数据。已有卷必须保留配套的 db.env。升级已有 V1 数据库时，请先执行 setup 迁移到 V2，再启动新版 JAR。
 - verify 执行 `npm ci`、`npm run typecheck`、`npm test`、`npm run build`，再执行 Maven clean verify 和依赖树比对。它只在测试库写入合成任务，使用本地裸仓库和模拟模型。不要让其他测试实例同时占用该库。
 - 需要前台调试时可单独使用 `.\scripts\start.ps1`，用 Ctrl+C 停止。只允许一个服务实例连接同一业务库。开发时另起 `cd web; npm.cmd run dev`，通过 Vite 代理访问后端。发布包已包含静态页面，无需 Node 服务。
 - 单机预算按 2 核、4 GB、40 GB SSD 设计。脚本启用 2 个 JVM 可见 CPU、128–512 MiB 堆，R2DBC 连接数 1–4，PostgreSQL 限额 512 MiB、共享缓冲 128 MB。构建与演示分开。不要对公网开放，仅允许回环同源访问。

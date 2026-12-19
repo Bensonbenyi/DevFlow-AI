@@ -1,4 +1,4 @@
-# 重新加载环境变量并启动本项目的后台 JAR。
+﻿# 重新加载环境变量并启动本项目的后台 JAR。
 . "$PSScriptRoot/env.ps1"
 Invoke-Checked docker compose --env-file .local/db.env up -d --wait
 $jar='server/target/devflow-1.0.0.jar'

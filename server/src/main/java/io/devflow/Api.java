@@ -72,10 +72,10 @@ class Api {
                     });
                 }
                 return store.get(id).flatMapMany(j->{
-                    if(!Set.of("RUNNING","STOPPING").contains(j.status()) && position.get()>=j.seq()){
+                    if(j.settled() && position.get()>=j.seq()){
                         closed.set(true);
                         return Flux.just(ServerSentEvent.<Event>builder().event("end")
-                            .data(new Event(""+id,j.seq(),j.attempt(),1,"end",j.status(),Instant.now())).build());
+                            .data(new Event(""+id,j.seq(),j.attempt(),1,"end",j.status(),Instant.now(),null)).build());
                     }
                     if(System.nanoTime()-last.get()>=15000000000L){
                         last.set(System.nanoTime());
@@ -104,8 +104,20 @@ class Api {
     /** 把内部异常转换成不含敏感细节的错误响应。 */
     @ExceptionHandler(Exception.class)
     ResponseEntity<Map<String,String>> error(Exception e){
-        Failure f=e instanceof Failure failure?failure:e instanceof ServerWebInputException?
-            new Failure("INVALID_INPUT"):new Failure(503,"UNAVAILABLE");
+        Failure f;
+        if(e instanceof Failure failure) f=failure;
+        else if(e instanceof ServerWebInputException) f=new Failure("INVALID_INPUT");
+        else {
+            // 仅输出异常类型，异常正文、堆栈和请求内容可能包含连接参数或模型会话。
+            var root=org.springframework.core.NestedExceptionUtils.getMostSpecificCause(e);
+            boolean unavailable=e instanceof org.springframework.dao.DataAccessResourceFailureException
+                || e instanceof org.springframework.dao.TransientDataAccessException
+                || e instanceof org.springframework.transaction.CannotCreateTransactionException
+                || root instanceof java.io.IOException || root instanceof java.util.concurrent.TimeoutException;
+            f=unavailable?new Failure(503,"UNAVAILABLE"):new Failure(500,"INTERNAL_ERROR");
+            org.slf4j.LoggerFactory.getLogger(Api.class).error("请求失败 code={} type={} cause={}",
+                f.getMessage(),e.getClass().getName(),root.getClass().getName());
+        }
         String message=switch(f.getMessage()){
             case "BUSY" -> "已有任务执行中，请稍后重试";
             case "FETCH_FAILED" -> "无法读取指定仓库或分支";
@@ -113,6 +125,7 @@ class Api {
             case "STATE_CONFLICT" -> "任务状态已变化，请刷新";
             case "INVALID_REVIEW" -> "驳回时请填写原因，最多 1000 字";
             case "NOT_FOUND" -> "未找到任务";
+            case "INTERNAL_ERROR" -> "服务内部错误，请查看服务端日志";
             case "UNAVAILABLE" -> "服务暂时不可用";
             default -> "请求未完成，请检查输入与配置";
         };

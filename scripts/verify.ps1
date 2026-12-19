@@ -1,4 +1,4 @@
-# 依次验证前端、实库集成测试和 Maven 依赖树。
+﻿# 依次验证前端、实库集成测试和 Maven 依赖树。
 . "$PSScriptRoot/env.ps1"
 Push-Location web
 try {

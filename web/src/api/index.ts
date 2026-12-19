@@ -2,8 +2,9 @@
 export type Repo={repoId:string,branch:string,source:string}
 export type Options={repositories:Repo[],agent:string,model:string,thinking:boolean,configured:boolean,user:string}
 export type Form={repoId:string,branch:string,file:string,description:string,acceptanceCriteria:string}
-export type Task={id:string,source:string,input:Form,sha:string,status:string,reason:string,actions:string[],comment:string}
-export type Progress={taskId:string,seq:number,type:string,message:string,at:string}
+export type Task={id:string,source:string,input:Form,sha:string,status:string,reason:string|null,actions:string[],comment:string}
+export type ModelCall={step:number,outcome:string,reportedModel:string|null,totalTokens:number|null,tool:string|null,elapsedMs:number|null}
+export type Progress={call?:ModelCall|null,taskId:string,seq:number,type:string,message:string,at:string}
 export const base='/api/v1'
 /** 调用同源接口，区分补丁正文、JSON 结果和业务错误。 */
 export async function api<T>(path:string,body?:unknown):Promise<T>{

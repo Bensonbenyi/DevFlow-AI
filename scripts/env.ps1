@@ -1,9 +1,13 @@
-# 加载项目环境和隔离的本机数据库凭据。
+﻿# 加载项目环境和隔离的本机数据库凭据。
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
 $jdk='C:\Program Files\Microsoft\jdk-21.0.13.103-hotspot'
-if(Test-Path $jdk){ $env:JAVA_HOME=$jdk }
-$env:Path="$env:JAVA_HOME\bin;$env:Path"
+if(Test-Path -LiteralPath "$jdk\bin\java.exe"){ $env:JAVA_HOME=$jdk }
+# 无有效 JDK 时保留原 PATH，避免从当前盘根目录的 bin 查找程序。
+if($env:JAVA_HOME -and (Test-Path -LiteralPath "$env:JAVA_HOME\bin\java.exe")){
+  $bin=Join-Path $env:JAVA_HOME 'bin'
+  if(($env:Path -split ';')[0] -ne $bin){ $env:Path="$bin;$env:Path" }
+}
 if(!(Test-Path .local)){New-Item -ItemType Directory .local | Out-Null}
 if(!(Test-Path .env)){Copy-Item .env.example .env}
 if(!(Test-Path .local/db.env)){

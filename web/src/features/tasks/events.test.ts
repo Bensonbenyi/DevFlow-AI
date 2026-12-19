@@ -1,5 +1,6 @@
 /** 验证浏览器重连后的事件处理。 */
 import {test,expect} from 'vitest'
+import {progressText} from './progress'
 import {append} from './useTaskEvents'
 import type {Progress} from '../../api'
 /** 混入重复序号和其他任务事件后只保留当前任务的新事件。 */
@@ -8,4 +9,15 @@ test('重连去重并隔离其他任务',()=>{
   for(const [taskId,seq] of [['1',1],['1',1],['2',2],['1',2],['1',1]] as const)
     append(list,'1',{taskId,seq,type:'log',message:'ok',at:''})
   expect(list.map(e=>e.seq)).toEqual([1,2])
+})
+
+/** 旧状态消息与新调用事件均展示中文原因，未知用量不显示为零。 */
+test('失败记录包含具体轮次、工具与中文原因',()=>{
+  const event={taskId:'1',seq:2,type:'status',message:'STOPPING / TIMEOUT',at:''}
+  expect(progressText(event)).toBe('正在停止并清理工作区 · 执行超时')
+  expect(progressText({...event,message:'FAILED / STEP_LIMIT'})).toContain('8 轮')
+  const call={step:3,tool:'replace_text',reportedModel:null,totalTokens:null,elapsedMs:23,outcome:'TOOL_DENIED'}
+  const summary=progressText({...event,type:'log',call})
+  expect(summary).toContain('第 3 轮 · 替换文本 · 工具调用超出授权范围')
+  expect(summary).not.toContain('tokens')
 })

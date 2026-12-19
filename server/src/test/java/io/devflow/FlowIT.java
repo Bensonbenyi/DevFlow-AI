@@ -27,6 +27,8 @@ class FlowIT {
     }
     @org.springframework.boot.test.context.TestConfiguration
     static class Fakes {
+        // 用测试信号控制结束时间，避免慢机器上抢占名额的断言依赖固定延迟。
+        final Sinks.One<Void> allowEdit=Sinks.one();
         /** 把测试远端映射为独立的临时裸仓库。 */
         @Bean @Primary Repositories fixture(){
             return new Repositories("target/fixture","https://example.invalid/demo.git","main"){
@@ -50,7 +52,8 @@ class FlowIT {
                         if(input.file().equals("README") && result.strip().equals("Hello World!"))
                             return Mono.just(action("replace_text","{\"old\":\"Hello World!\",\"new\":\"Hello, World!\"}"));
                         if(!result.contains(" + name + "))return Mono.error(new Failure("NOT_A"));
-                        return Mono.delay(Duration.ofMillis(350)).thenReturn(action("replace_text",
+                        Mono<Void> gate=input.description().equals("fix")?allowEdit.asMono():Mono.empty();
+                        return gate.thenReturn(action("replace_text",
                             "{\"old\":\" + name + \",\"new\":\" + (name == null || name.isBlank() ? \\\"guest\\\" : name) + \"}"));
                     }
                     return Mono.just(action("finish","{\"summary\":\"done\"}"));
@@ -58,6 +61,7 @@ class FlowIT {
             };
         }
     }
+    @Autowired Fakes fakes;
     @Autowired Store store;
     @Autowired Repositories repos;
     @Autowired Runner runner;
@@ -78,7 +82,7 @@ class FlowIT {
     /** 轮询真实数据库直到任务结束或超时。 */
     Job waitFor(long id){
         return Flux.interval(Duration.ofMillis(100)).concatMap(n->store.get(id))
-            .filter(j->!j.status().equals("RUNNING")).next().block(Duration.ofSeconds(20));
+            .filter(Job::settled).next().block(Duration.ofSeconds(20));
     }
     /** 清理本次测试隔离的 Git 文件。 */
     @AfterEach void clearFixture(){Runner.cleanup(repos.root).block(Duration.ofSeconds(10));}
@@ -108,6 +112,8 @@ class FlowIT {
         var override=GlmClient.JSON.valueToTree(c);
         ((tools.jackson.databind.node.ObjectNode)override).put("thinking",false);
         post("",override).expectStatus().isBadRequest();
+        post("",new Command("oversize","greeting-demo","main","Greeting.java","fix","验".repeat(1001),null))
+            .expectStatus().isBadRequest().expectBody().jsonPath("$.code").isEqualTo("INVALID_INPUT");
         var duplicates=Flux.range(0,2).flatMap(n->Mono.fromCallable(()->post("",c).expectBody(Api.View.class)
             .returnResult()).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic())).collectList().block();
         assertEquals(List.of(200,201),duplicates.stream().map(r->r.getStatus().value()).sorted().toList());
@@ -117,6 +123,7 @@ class FlowIT {
         post("",c).expectStatus().isOk().expectBody().jsonPath("$.id").isEqualTo(""+id);
         post("",command("busy")).expectStatus().isEqualTo(409);
         post("",new Command(c.requestId(),c.repoId(),c.branch(),c.file(),"different","4 checks",null)).expectStatus().isEqualTo(409);
+        fakes.allowEdit.tryEmitEmpty();
         Job done=waitFor(id);
         assertEquals(sha,done.sha());
         assertEquals("PENDING_REVIEW",done.status(),done.reason());
@@ -125,15 +132,31 @@ class FlowIT {
         String stream=web.get().uri("/api/v1/tasks/"+id+"/events").header("Last-Event-ID","1")
             .exchange().expectStatus().isOk().expectBody(String.class).returnResult().getResponseBody();
         assertFalse(stream.contains("id:1\n"));assertTrue(stream.contains("id:2")&&stream.contains("event:end"));
+        assertTrue(stream.contains("\"reportedModel\":\"glm-5.3-flash\""));
+        var calls=store.events(id,0).filter(event->event.call()!=null).map(Event::call).collectList().block();
+        assertEquals(List.of(1,1,2,2,3,3),calls.stream().map(ModelCall::step).toList());
+        assertEquals(3,calls.stream().filter(call->"STARTED".equals(call.outcome())).count());
+        assertEquals(36,calls.stream().map(ModelCall::totalTokens).filter(Objects::nonNull).mapToInt(Integer::intValue).sum());
         String diff=store.diff(id).block();
         assertFalse(diff.contains("version B"));
         Path verify=Files.createDirectories(repos.root.resolve("verify"));
-        Files.writeString(verify.resolve("Greeting.java"),Repositories.read(repo,sha,"Greeting.java"));
+        // 必须拥有独立的 Git 根目录，否则在产品仓库的子目录执行 apply 可能静默跳过补丁。
+        git(verify,"init","--template=");
+        String original=Repositories.read(repo,sha,"Greeting.java");
+        Files.writeString(verify.resolve("Greeting.java"),original);
         Files.copy(Path.of("../demo/Check.java"),verify.resolve("Check.java"));
         Files.writeString(verify.resolve("change.patch"),diff);
         git(verify,"apply","--check","change.patch");git(verify,"apply","change.patch");
-        for(var args:List.of(List.of("javac","Greeting.java","Check.java"),List.of("java","-ea","Check")))
-            assertEquals(0,new ProcessBuilder(args).directory(verify.toFile()).redirectOutput(ProcessBuilder.Redirect.DISCARD).start().waitFor());
+        assertNotEquals(original,Files.readString(verify.resolve("Greeting.java")),"补丁未实际应用");
+        // 使用运行测试的同一套 JDK，限制子进程堆，避免 Windows 回退到 PATH 中的旧版 Java。
+        Path bin=Path.of(System.getProperty("java.home"),"bin");
+        for(var args:List.of(
+                List.of(bin.resolve("javac").toString(),"-J-Xms16m","-J-Xmx96m","-encoding","UTF-8","Greeting.java","Check.java"),
+                List.of(bin.resolve("java").toString(),"-Xms16m","-Xmx48m","-ea","Check"))){
+            Process process=new ProcessBuilder(args).directory(verify.toFile()).redirectErrorStream(true).start();
+            String output=new String(process.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(0,process.waitFor(),()->args.getFirst()+" "+output);
+        }
         String review="/"+id+"/review";
         post(review,new Api.Review("REJECT"," ")).expectStatus().isBadRequest();
         var results=Flux.merge(store.review(id,"ACCEPT","").materialize(),store.review(id,"ACCEPT","").materialize()).collectList().block();
@@ -156,9 +179,20 @@ class FlowIT {
             .bodyValue(c).exchange().expectStatus().isForbidden();
         for(var entry:Map.of("empty","NO_CHANGES","loop","STEP_LIMIT","escape","TOOL_DENIED","timeout","TIMEOUT").entrySet()){
             long failed=create(command(entry.getKey()));
-            assertEquals(entry.getValue(),waitFor(failed).reason());
-            if(entry.getKey().equals("timeout"))
-                assertTrue(store.events(failed,0).any(event->event.message().equals("STOPPING / TIMEOUT")).block());
+            var failure=waitFor(failed);
+            assertEquals("FAILED",failure.status());
+            assertEquals(entry.getValue(),failure.reason());
+            var history=store.events(failed,0).collectList().block();
+            if(entry.getKey().equals("timeout")){
+                var states=history.stream().filter(event->event.type().equals("status")).map(Event::message).toList();
+                assertEquals(List.of("RUNNING","STOPPING / TIMEOUT","FAILED / TIMEOUT"),states);
+                assertTrue(store.active().blockOptional().isEmpty());
+            }
+            if(Set.of("timeout","escape").contains(entry.getKey()))
+                assertTrue(history.stream().anyMatch(event->event.call()!=null && event.call().step()==1 &&
+                    entry.getValue().equals(event.call().outcome())));
+            if(entry.getKey().equals("loop"))
+                assertEquals(8,history.stream().filter(event->event.call()!=null && event.call().outcome().equals("STARTED")).count());
             web.get().uri("/api/v1/tasks/"+failed+"/diff").exchange().expectStatus().isNotFound();
         }
         long pending=create(command("pending"));

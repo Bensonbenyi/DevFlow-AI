@@ -15,7 +15,9 @@
 
 ## 验收标准
 
-- [ ] 全新环境执行 `npm ci`、`vue-tsc --noEmit`、Vitest、Vite 构建和 Maven `clean verify` 成功。启动 JAR 后同源 Vue 页面能读取选项，机器无需另起 Node.js 服务。 记录 JAR 与数据库同机空闲时的内存和磁盘用量，供 I03、I06 对照。
+- [x] 在现有 Windows 开发机执行 `npm ci`、`vue-tsc --noEmit`、Vitest、Vite 构建和 Maven `clean verify`。启动 JAR 后同源 Vue 页面能读取选项，无需另起 Node.js 服务。
+- [x] 记录一次 JAR 和数据库同机空闲时的内存与磁盘用量，见[会话记录](../iterations.md#i01-results)。该采样仅用于后续对照。
+- [ ] 在无既有构建缓存的全新环境复现前后端构建、迁移和启动。现有开发机的回归未覆盖此项。
 - [x] WebTestClient 核对响应字段、版本、身份来源与脱敏。StepVerifier 验证 R2DBC 事务中注入异常后任务和事件一起回滚。空库迁移成功，再次迁移不重复建表。
 - [x] 业务只用 R2DBC，服务端运行在 Reactor Netty。数据库失联不生成虚假的本地记录。保留第一版接口样本和迁移记录。
 
