@@ -287,3 +287,7 @@ Pop-Location
 - RetentionIT 验证第 7 天前后重复扫描、待验收保护、验收意见留存、下载 410 与 403、30 天审计清理。模拟备份窗口、提交在途、共享 SHA 和 Git 锁冲突。解除冲突后再次扫描，引用成功释放，每个任务仅一条 EXPIRE 审计，原版本不可用时阻止重做。
 - 与打包并行时演练应用启动失败。打包结束后运行 python scripts/verify-recovery.py --previous .local/releases/4a5d36f/app.jar --image devflow-worker:release-4a5d36f，样例恢复 2.11 秒。回退到 P03、事件与 API v1、队列、验收、重新升级和原 SHA 重做均通过。
 - 未执行生产升级或真实付费请求。后续建议先核对生产保留期、备份和恢复结果，再决定是否启用清理。
+
+## R01 · 规划记录
+
+已将[按业务模块拆分前后端](plans/R01-modules.md)加入后续计划，建议在 P04 后分批实施。本次仅整理计划，尚未移动代码或改变运行行为。
