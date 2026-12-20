@@ -1,6 +1,6 @@
 /** 验证浏览器重连后的事件处理。 */
 import {test,expect} from 'vitest'
-import {progressText} from './progress'
+import {progressText,verificationText} from './progress'
 import {append} from './useTaskEvents'
 import type {Progress} from '../../api'
 /** 混入重复序号和其他任务事件后只保留当前任务的新事件。 */
@@ -35,4 +35,12 @@ test('失败记录包含具体轮次、工具与中文原因',()=>{
 test('保留日志中的标签、分隔符和状态字面量',()=>{
   const message='<b>HTML</b> / RUNNING / FAILED'
   expect(progressText({taskId:'1',seq:1,type:'log',message,at:''})).toBe(message)
+})
+
+/** 历史记录、失败与通过必须给出不同验收提示。 */
+test('只按最终补丁的独立验证结果展示结论',()=>{
+  expect(verificationText()).toContain('未自动运行测试')
+  expect(verificationText('NOT_RUN')).toContain('未自动运行测试')
+  expect(verificationText('VERIFY CHECK_FAILED round=2')).toContain('测试失败')
+  expect(verificationText('VERIFY PASS round=2')).toContain('仍需人工验收')
 })

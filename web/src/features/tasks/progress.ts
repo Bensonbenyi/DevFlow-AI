@@ -4,6 +4,7 @@ import type {Progress} from '../../api'
 const labels:Record<string,string>={
   CANCELED:'已取消',QUEUED:'排队中',PREPARE:'准备环境',RUNNING:'执行中',STOPPING:'正在停止并清理工作区',PENDING_REVIEW:'待验收',
   ACCEPTED:'已通过',REJECTED:'已驳回',FAILED:'执行失败',EDIT:'编辑文件',CHECK:'检查补丁',
+  CLI_AUTH:'Codex 认证失败',CLI_FAILED:'Codex 执行失败或结果无效',AGENT_DISABLED:'所选 Agent 已禁用',
   TIMEOUT:'执行超时',TOOL_DENIED:'工具调用超出授权范围或参数不合法',
   STEP_LIMIT:'已达到调用次数上限，请缩小任务范围',TOKEN_LIMIT:'已用尽本任务的 Token 预算',
   USAGE_UNKNOWN:'模型未报告用量，已停止后续调用',MODEL_BUSY:'模型调用名额已占用',NO_CHANGES:'未产生文件改动',
@@ -23,6 +24,11 @@ export function describe(code:string){
 /** 优先展示结构化轮次和结果，历史状态消息按原有分隔符解析。 */
 export function progressText(event:Progress){
   const call=event.call
+  if(event.type==='phase' && event.message.startsWith('VERIFY ')){
+    const [,code,...evidence]=event.message.split(' ')
+    const outcome=code==='PASS'?'通过':code==='COMPILE_FAILED'?'编译失败':'未通过'
+    return ['离线验证'+outcome,...evidence].join(' · ')
+  }
   if(!call && event.type==='log')return event.message
   if(!call)return event.message.split(' / ').map(describe).join(' · ')
   const prefix='第 '+call.step+' 轮'
@@ -30,4 +36,11 @@ export function progressText(event:Progress){
   return [prefix,call.reportedModel,call.tool?describe(call.tool):'模型调用',describe(call.outcome),
     call.elapsedMs==null?'':call.elapsedMs+' ms',call.totalTokens==null?'用量未知':call.totalTokens+' tokens']
     .filter(Boolean).join(' · ')
+}
+
+/** 只使用服务端按最终补丁摘要筛选的证据，旧任务和未知状态均不显示通过。 */
+export function verificationText(evidence?:string){
+  if(evidence?.startsWith('VERIFY PASS '))return '离线测试通过，仍需人工验收。'
+  if(evidence?.startsWith('VERIFY '))return '离线测试失败，请核对执行记录后决定是否驳回。'
+  return '未自动运行测试，请在干净副本中验证补丁。'
 }

@@ -67,18 +67,38 @@ public final class ContainerSession implements ToolSession {
     }
 
     /** 创建和关闭互斥，避免取消后迟到的创建操作留下容器。 */
-    private synchronized Worker.Channel start()throws Exception{
+    private synchronized Worker.Channel start(String image)throws Exception{
         if(closed||Thread.currentThread().isInterrupted())throw new InterruptedException();
         String cid=docker("create","--pull=never","-i","--name",name,"--network=none",
             "--cpus=1","--memory=512m","--memory-swap=512m","--pids-limit=128",
             "--user=101:101","--cap-drop=ALL","--security-opt=no-new-privileges","--read-only",
             "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777","--log-driver=none",
             "--label=devflow.instance="+runtime.instance,"--label=devflow.task="+id,"--label=devflow.attempt="+attempt,
-            runtime.imageId,Long.toString(id),Integer.toString(attempt));
+            image,Long.toString(id),Integer.toString(attempt));
         if(!cid.matches("[0-9a-f]{64}"))throw new IOException();
         process=launch("start","-ai",cid);
         channel=new Worker.Channel(id,attempt,new BufferedInputStream(process.getInputStream()),process.getOutputStream());
         return channel;
+    }
+
+    /** 外部进程只收到授权快照，正常退出且回收后才允许重建文件工具。 */
+    public String external(String image,Exchange exchange)throws Exception{
+        var pipe=start(image);
+        String content=exchange.run(pipe.in(),pipe.out());
+        pipe.out().close();
+        Failure.require(process.waitFor(10,TimeUnit.SECONDS)&&process.exitValue()==0&&
+            "false".equals(docker("inspect","--format","{{.State.OOMKilled}}",name)),"CLI_FAILED");
+        synchronized(this){
+            if(closed)throw new InterruptedException();
+            discard();
+        }
+        return content;
+    }
+
+    /** 限定外部协议只能访问当前进程的输入输出。 */
+    public interface Exchange {
+        /** 读取有界事件并返回最终文本。 */
+        String run(InputStream in,OutputStream out)throws Exception;
     }
 
     /** 只传已固定提交中的授权文件。 */
@@ -93,7 +113,7 @@ public final class ContainerSession implements ToolSession {
 
     /** 在首帧固定执行阶段。 */
     private void prepare(Map<String,String> files,boolean directory,String mode)throws Exception{
-        Failure.require("OK".equals(start().request("prepare",Map.of("directory",directory,"count",files.size(),"mode",mode))),"PREPARE_FAILED");
+        Failure.require("OK".equals(start(runtime.imageId).request("prepare",Map.of("directory",directory,"count",files.size(),"mode",mode))),"PREPARE_FAILED");
         for(var entry:files.entrySet())
             Failure.require("OK".equals(channel.request("file",Map.of("file",entry.getKey(),"text",entry.getValue()))),"PREPARE_FAILED");
     }

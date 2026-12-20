@@ -30,6 +30,8 @@ public class TaskErrors {
                 f.getMessage(),e.getClass().getName(),root.getClass().getName());
         }
         String message=switch(f.getMessage()){
+            case "AGENT_UNVERIFIED" -> "未配置已验证的 Codex 镜像和独立密钥";
+            case "AGENT_DISABLED" -> "Codex 未启用，请刷新可选列表";
             case "EXPIRED" -> "任务产物已过期，不能下载或复制重做";
             case "MAINTENANCE" -> "维护期间暂停提交和重做";
             case "BASE_UNAVAILABLE" -> "原始提交不可用，无法复制重做";

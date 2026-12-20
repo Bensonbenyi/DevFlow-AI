@@ -1,9 +1,9 @@
 /** 统一定义 v1 请求、响应和事件类型。 */
 export type Repo={repoId:string,branch:string,source:string,directory:boolean}
-export type Options={repositories:Repo[],agent:string,model:string,thinking:boolean,configured:boolean,user:string,admin:boolean}
+export type Options={codex:boolean,repositories:Repo[],agent:string,model:string,thinking:boolean,configured:boolean,user:string,admin:boolean}
 export type Summary={id:string,creator:string,accessible:boolean,agent:string,title:string|null,status:string,position:number|null,queuedAt:string,startedAt:string|null,finishedAt:string|null}
 export type Page={capacity:number,running:number,queued:number,total:number,items:Summary[]}
-export type Form={sourceTaskId?:string,title:string,repoId:string,branch:string,file:string|null,scope:'file'|'directory',description:string,acceptanceCriteria:string}
+export type Form={agent:string,sourceTaskId?:string,title:string,repoId:string,branch:string,file:string|null,scope:'file'|'directory',description:string,acceptanceCriteria:string}
 export type FileStat={path:string,kind:'added'|'deleted'|'modified',added:number,deleted:number}
 export type Preview={verification?:string,patch:string,files:FileStat[]}
 export type Task={expiredAt?:string|null,version:number,id:string,source:string,input:Form,sha:string,status:string,reason:string|null,reviewer:string,reviewedAt:string,actions:string[],comment:string}

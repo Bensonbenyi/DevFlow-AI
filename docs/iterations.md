@@ -301,3 +301,13 @@ Pop-Location
 重建 Worker 后设置 DEVFLOW_VERIFY_GREETING=true 启动。默认关闭，只有内置 greeting-demo 的单文件 Greeting.java 命中，目录、自定义仓库和历史任务显示未运行。只读镜像内的 Check.java 以 javac -proc:none、java -ea 运行。控制面先回收前一个容器再重建工作树，测试只得到原文件和补丁。失败时将固定错误码返给同一会话，最多续编一次，共享原时限、步数和令牌预算。验证记录按代次和最终摘要读取，仍由人验收。
 
 scripts/build-worker.ps1 和 Maven verify -Dit.test=FlowIT#verification -Dtest=BudgetTest 使用真实 Docker、PostgreSQL 和模型替身。#728 未运行，#729 第二轮通过，#730 两次失败，都可驳回。基准 833863724c13f70be781df658b2431a74435b307，镜像 sha256:fd59c6c6825fbab9092b114dfed370c7091e895dbe7723b8e4eb0db2a8076485。最终补丁分别为 29feb7c163a167c36f054f33f25398f46d907d75b84ce99c2ff00b619ee31936 和 3fc2347455dd07eeae83b7d84380f34119976f88d41c3e8a3875bf9d7556e0a6。前端 typecheck 和 4 个测试通过。未专门注入测试容器 OOM 或实测五分钟截止，后续补充故障注入。回退关闭开关或配套恢复 b6c8869。
+
+## P06 · 单文件 Codex CLI 对比
+
+按 [构建与验收说明](verification-and-codex.md) 使用 Linux x64 Codex CLI 0.179.0。校验 SHA-512、构建和版本检查通过，本次镜像 sha256:3c4858d5cd3569d24492a2df200252cbe62b50189022def1411a212229f7f99d。控制面为 CLI 提供固定的 Responses 出口，只发送一次请求，移除默认搜索与外部工具。CLI 在无网络容器中输出完整文件，退出并回收后才恢复文件工具。任务表保存 agent、请求模型，事件保留 CLI 版本。管理员开关默认关闭且重启复位。
+
+- 设置 P06_CLI=1 和 P06_REAL=1，Maven verify -Dit.test=FlowIT#codex -Dtest=BudgetTest 通过。#738 真实 Spring AI / glm-5.3-flash 完成后驳回，#739 用相同 SHA 833863724c13f70be781df658b2431a74435b307 重做，下载两份补丁并通过 git apply --check。两次验收结论保留。#740 模拟认证拒绝，#741 取消，#742 超时，均未回退为内置执行。禁用后外部新建被拒绝，#743 真实智谱再次进入待验收。两次内置任务均按 read_file、replace_text、finish 执行。
+- Codex 使用真实二进制和固定 SSE 模型替身。缺少独立 OpenAI 项目凭据，未进行真实外部模型调用、费用或模型能力验收，不声明可用于生产。后续仅在获得独立授权后复测真实响应、认证失败、预算与补丁质量。
+- Chrome 执行 node scripts/verify-agents.mjs，通过固定接口验证管理员切换、单文件约束、失败提示、同源重做与禁用。已接入 I05_BROWSER 选项。本次另用 Worker 首帧和示例补丁验证空环境、200 MB 数组超出子 JVM 堆限制、提前退出、睡眠 15 秒。空环境断言通过，后三项均为 CHECK_FAILED。尚未触发内核级 OOM。
+- 回退先禁用并排空外部任务，再恢复 6a473ff 的应用与 Worker。没有数据库迁移。
+- 最终 I05_BROWSER=1、P06_CLI=1 运行 scripts/verify.ps1 成功。前端 5 项、后端单元 23 项、集成 25 项通过，云端隔离、公网 Git 和三分钟负载共 3 项跳过。Chrome #778 续传、#784 日志和 187 项依赖基线通过。新增的浏览器开关脚本另行执行通过，未发现取消时的迟到异常日志。

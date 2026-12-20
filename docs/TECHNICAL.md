@@ -52,7 +52,7 @@ Vue 工作台 ── REST / SSE ── WebFlux + Netty
 | `RepositorySource.resolve` | 按 `repoId + branch` 得到 `Mono<Baseline>`。记录来源类型、完整 SHA 和受控快照引用 | 本地目录和云端地址共用契约。X03 只传授权快照，不向执行节点发送源凭据 |
 | `TaskStore`、`EventStore`、`ArtifactStore` | 单次读写返回 `Mono`，分页和事件读取返回 `Flux`。三者共用 R2DBC 事务 | 增加查询索引、审计和归档。若将补丁移入对象存储，先写不可变对象，再提交引用，失败清理孤立对象 |
 | `ExecutionRunner.run` | 本机临时目录运行，返回 `Mono<RunResult>`。携带 `taskId + attempt + deadline` | I03 换成容器，X03 再加租约与心跳。旧代次的事件和结果均被拒绝 |
-| `AgentAdapter.run` | `Mono<AgentResult>`，只注册 `builtin` 和测试替身 | P06 添加外部适配器。各版本复用任务、事件、停止和补丁验收契约 |
+| `AgentAdapter.run` | `Mono<AgentResult>`，默认选择 `builtin`，可由管理员启用已核验的单文件 `codex` | P06 添加外部适配器。各版本复用任务、事件、停止和补丁验收契约 |
 | `ModelClient.next` | Spring AI 模型流完成后返回 `Mono<ModelAction>`，每轮只交付一个已解析的候选动作 | 更换厂商时只替换协议适配器，工具权限和执行判定继续由平台掌握 |
 
 应用维护状态机和预算。执行器只能发出动作事件与候选结果。控制面检查代次、任务状态、退出结果、产物和清理结果后，决定是否转入待验收。表内接口从使用它的阶段才实现，扩展点用测试替身验证。

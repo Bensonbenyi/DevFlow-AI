@@ -37,7 +37,17 @@ public class Api {
         return AccessPolicy.current().flatMap(a->Flux.fromIterable(repos.sources.keySet())
             .filterWhen(repo->AccessPolicy.permitted(store,a,repo.repoId())).collectList()
             .map(visible->Map.<String,Object>of("v",1,"user",a.username(),"admin",a.admin(),"repositories",visible,
-            "agent","builtin","model",GlmClient.MODEL,"thinking",true,"configured",model.ready())));
+            "agent","builtin","model",GlmClient.MODEL,"thinking",true,"configured",model.ready(),"codex",runner.codex!=null&&runner.codex.enabled())));
+    }
+
+    public record Toggle(boolean enabled){}
+
+    /** 管理员只能启用部署时已核验的镜像，重启后默认关闭。 */
+    @PatchMapping("/admin/agents/codex")
+    public Mono<Map<String,Boolean>> toggleCodex(@RequestBody Toggle change){
+        if(change.enabled()&&!runner.codex.ready())throw new Failure(409,"AGENT_UNVERIFIED");
+        return store.audit(change.enabled()?"ENABLE_CODEX":"DISABLE_CODEX",null,null,null)
+            .then(Mono.fromSupplier(()->Map.of("enabled",runner.codex.toggle(change.enabled()))));
     }
 
     public record View(String id,String creator,String source,String sha,Command input,String status,String phase,
@@ -78,7 +88,9 @@ public class Api {
         return AccessPolicy.current().flatMap(actor->AccessPolicy.requireRepo(store,actor,c.repoId()))
             .flatMap(a->store.replay(c,a.id()).switchIfEmpty(Mono.defer(()->{
             if(!runner.ready) return Mono.error(new Failure(503,"RECOVERING"));
-            if(!model.ready()) return Mono.error(new Failure(503,"KEY_REQUIRED"));
+            if("codex".equals(c.agent())){
+                if(runner.codex==null||!runner.codex.enabled())return Mono.error(new Failure(403,"AGENT_DISABLED"));
+            }else if(!model.ready()) return Mono.error(new Failure(503,"KEY_REQUIRED"));
             if(c.sourceTaskId()!=null)return AccessPolicy.authorized(store,Long.parseLong(c.sourceTaskId()))
                 .flatMap(old->{
                     if(old.expiredAt()!=null)return Mono.error(new Failure(410,"EXPIRED"));

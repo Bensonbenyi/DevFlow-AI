@@ -76,11 +76,12 @@ public class Store {
     /** 归属只来自已认证主体。 */
     public Mono<Created> create(Command c,String source,String sha,String actor){
         var insert=db.sql("""
-            insert into tasks(source_task_id,creator_id,request_id,repo_id,branch,file,description,acceptance_criteria,source,sha,title,scope)
-            values(:parent,:actor,:req,:repo,:branch,nullif(:file,''),:description,:criteria,:source,:sha,:title,:scope) returning *
+            insert into tasks(source_task_id,creator_id,request_id,repo_id,branch,file,description,acceptance_criteria,source,sha,title,scope,agent,model)
+            values(:parent,:actor,:req,:repo,:branch,nullif(:file,''),:description,:criteria,:source,:sha,:title,:scope,:agent,:model) returning *
             """).bind("parent",parameter(Long.class,c.sourceTaskId()==null?null:Long.valueOf(c.sourceTaskId())))
             .bind("actor",actor).bind("req",c.requestId()).bind("repo",c.repoId()).bind("branch",c.branch()).bind("scope",c.scope()).bind("file",c.directory()?"":c.file())
             .bind("description",c.description()).bind("criteria",c.acceptanceCriteria()).bind("source",source).bind("sha",sha)
+            .bind("agent",Objects.toString(c.agent(),"builtin")).bind("model","codex".equals(c.agent())?"gpt-5.4-mini":"glm-5.3-flash")
             .bind("title",c.title()).map(Store::map).one()
             .flatMap(j->event(j,"status","QUEUED").then(audit(c.sourceTaskId()==null?"CREATE":"REDO",j.id(),c.sourceTaskId(),null)).then(get(j.id())).map(job->new Created(job,true)));
         Mono<Created> result=lockSlot().flatMap(free->replay(c,actor).switchIfEmpty(insert));
@@ -147,7 +148,7 @@ public class Store {
     /** 凭据只留在控制面，先处理较长的值以避免重叠部分暴露。 */
     @org.springframework.beans.factory.annotation.Autowired
     public void configure(org.springframework.core.env.Environment env){
-        credentials=List.of("DEVFLOW_ADMIN_PASSWORD","ZHIPU_API_KEY","DB_PASSWORD","DB_MIG","DB_ADMIN","DEVFLOW_TLS_PASSWORD","server.ssl.key-store-password").stream()
+        credentials=List.of("DEVFLOW_ADMIN_PASSWORD","ZHIPU_API_KEY","DEVFLOW_CODEX_KEY","DB_PASSWORD","DB_MIG","DB_ADMIN","DEVFLOW_TLS_PASSWORD","server.ssl.key-store-password").stream()
             .map(env::getProperty).filter(v->v!=null&&!v.isBlank()).map(String::strip)
             .sorted(Comparator.comparingInt(String::length).reversed()).toList();
     }

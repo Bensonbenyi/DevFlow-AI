@@ -44,10 +44,11 @@ public record Command(String requestId,String repoId,String branch,String file,S
     }
     /** 校验字段和跨平台相对路径，规范化重试时比较的输入。 */
     public Command validate(){
-        Failure.require(agent==null || agent.equals("builtin"),"UNKNOWN_AGENT");
+        Failure.require(agent==null || agent.equals("builtin") || agent.equals("codex"),"UNKNOWN_AGENT");
         Failure.require(requestId!=null && requestId.matches("[a-zA-Z0-9_-]{1,80}") &&
             description!=null && !description.isBlank() && description.length()<=4000 &&
             acceptanceCriteria!=null && !acceptanceCriteria.isBlank() && acceptanceCriteria.length()<=1000,"INVALID_INPUT");
+        Failure.require(!"codex".equals(agent)||!directory(),"INVALID_SCOPE");
         if(directory())Failure.require(file==null,"INVALID_SCOPE");
         else{
             Failure.require(scope==null||scope.equals("file"),"INVALID_SCOPE");
@@ -59,6 +60,6 @@ public record Command(String requestId,String repoId,String branch,String file,S
         String name=title==null?body.substring(0,body.offsetByCodePoints(0,Math.min(80,body.codePointCount(0,body.length())))):title.strip();
         Failure.require(!name.isBlank() && name.codePointCount(0,name.length())<=80,"INVALID_TITLE");
         safe(name);
-        return new Command(requestId,repoId,branch,file,body,acceptanceCriteria.strip(),"builtin",name,directory()?"directory":"file",sourceTaskId);
+        return new Command(requestId,repoId,branch,file,body,acceptanceCriteria.strip(),agent==null?"builtin":agent,name,directory()?"directory":"file",sourceTaskId);
     }
 }

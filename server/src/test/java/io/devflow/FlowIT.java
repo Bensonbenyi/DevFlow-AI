@@ -79,9 +79,37 @@ class FlowIT {
                 }
             };
         }
+        /** 用真实 CLI 和固定 SSE 替换付费网络，校验平台剔除了外部工具。 */
+        @Bean @Primary io.devflow.agent.CodexAdapter testCodex()throws Exception{
+            String id="1".equals(System.getenv("P06_CLI"))?
+                ContainerSession.docker("image","inspect","--format","{{.Id}}","devflow-codex:0.179.0"):"";
+            return new io.devflow.agent.CodexAdapter(id,"test-only"){
+                /** 仅返回独立的单文件替换，不接受模型请求中包含工具。 */
+                @Override protected byte[] post(byte[] body){
+                    var request=Worker.JSON.readTree(body);
+                    assertFalse(request.has("tools"));
+                    String source=request.toString();
+                    if(source.contains("auth-fixture"))throw new Failure("CLI_AUTH");
+                    if(source.contains("wait-fixture"))return Mono.<byte[]>never().block();
+                    var item=Map.of("id","msg_123","type","message","role","assistant","status","completed",
+                        "content",List.of(Map.of("type","output_text","annotations",List.of(),"text",
+                        Worker.JSON.writeValueAsString(Map.of("content","/** 测试替换。 */\nclass Greeting {}\n")))));
+                    StringBuilder response=new StringBuilder();
+                    for(var event:List.of(Map.of("type","response.created","response",Map.of("id","resp_123")),
+                        Map.of("type","response.output_item.done","item",item,"output_index",0),
+                        Map.of("type","response.completed","response",Map.of("id","resp_123","status","completed",
+                            "output",List.of(item),"usage",Map.of("input_tokens",24,"output_tokens",6,"total_tokens",30)))))
+                        response.append("event: ").append(event.get("type")).append("\ndata: ")
+                            .append(Worker.JSON.writeValueAsString(event)).append("\n\n");
+                    return response.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                }
+            };
+        }
         /** 按输入模拟正常改码与可控异常。 */
         @Bean @Primary ModelClient mockModel(){
             return input->{
+                if(input.description().startsWith("真实示例")&&"1".equals(System.getenv("P06_REAL")))
+                    return new GlmClient(System.getenv("ZHIPU_API_KEY"),true).open(input);
                 if(input.description().equals("fix"))starts.incrementAndGet();
                 AtomicInteger step=new AtomicInteger();
                 return result->{
@@ -147,8 +175,8 @@ class FlowIT {
     }
     /** 轮询真实数据库直到任务结束或超时。 */
     Job waitFor(long id){
-        return Flux.interval(Duration.ofMillis(100)).concatMap(n->store.get(id))
-            .filter(Job::settled).next().block(Duration.ofSeconds(20));
+        return Flux.interval(Duration.ofMillis(100)).onBackpressureDrop().concatMap(n->store.get(id))
+            .filter(Job::settled).next().block(Duration.ofSeconds("1".equals(System.getenv("P06_CLI"))?100:20));
     }
     /** 等待数据库确认运行并检查唯一名额的归属。 */
     void awaitRunning(long id){
@@ -1013,5 +1041,72 @@ class FlowIT {
                 assertEquals("REJECTED",store.review(job.id(),"REJECT","重复测试").block().status());
             }
         }finally{runner.verifyGreeting=false;}
+    }
+
+    /** 新建内置任务后按同一 SHA 重做，禁用后历史仍可访问。 */
+    @Test @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="P06_CLI",matches="1")
+    void codex()throws Exception{
+        web=LoginSession.admin("http://127.0.0.1:"+port).client();
+        Files.createDirectories(repos.root);
+        git(repos.root,"-c","protocol.file.allow=always","clone","-b","main",
+            Path.of("../docs/samples/i01/greeting.bundle").toAbsolutePath().toString(),"greeting-demo");
+        for(int i=0;!runner.ready&&i<100;i++)Thread.sleep(100);
+        String desc="1".equals(System.getenv("P06_REAL"))?"真实示例，空白用户名返回 Hello, guest!，保留其他行为":"baseline";
+        var first=waitFor(create(command(desc)));
+        assertEquals("PENDING_REVIEW",first.status(),first.reason());
+        store.review(first.id(),"REJECT","对比").block();
+        switchAgent(true);
+        try{
+            var redo=new Command(UUID.randomUUID().toString(),"greeting-demo","main","Greeting.java","compare",
+                "check","codex",null,"file",""+first.id());
+            Job next=waitFor(create(redo));
+            assertEquals("PENDING_REVIEW",next.status(),next.reason());
+            assertEquals(first.sha(),next.sha());
+            assertEquals("codex",next.input().agent());
+            store.review(next.id(),"REJECT","结束对比").block();
+            for(String mode:List.of("auth-fixture","cancel","timeout")){
+                var test=new Command(UUID.randomUUID().toString(),"greeting-demo","main","Greeting.java",
+                    mode.equals("auth-fixture")?mode:"wait-fixture","check","codex");
+                if(mode.equals("timeout"))runner.timeoutSeconds=4;
+                long id=create(test);
+                if(mode.equals("cancel")){
+                    awaitRunning(id);
+                    Thread.sleep(1200);
+                    post("/"+id+"/cancel",Map.of()).expectStatus().isOk();
+                }
+                Job ended=waitFor(id);
+                assertEquals(mode.equals("cancel")?"CANCELED":mode.equals("timeout")?"TIMEOUT":"CLI_AUTH",ended.reason());
+                assertTrue(store.active().blockOptional().isEmpty());
+                assertTrue(ContainerSession.docker("ps","-aq","--filter=label=devflow.instance=flow-test",
+                    "--filter=label=devflow.task="+id).isEmpty());
+            }
+            runner.timeoutSeconds=300;
+            switchAgent(false);
+            post("",new Command(UUID.randomUUID().toString(),"greeting-demo","main","Greeting.java","x","y","codex"))
+                .expectStatus().isForbidden();
+            for(var job:List.of(first,next)){
+                String diff=web.get().uri("/api/v1/tasks/"+job.id()+"/diff?download=true").exchange()
+                    .expectStatus().isOk().expectBody(String.class).returnResult().getResponseBody();
+                Path patch=Files.writeString(repos.root.resolve(job.id()+".patch"),diff);
+                git(repos.root.resolve("greeting-demo"),"apply","--check",patch.toString());
+            }
+            var last=waitFor(create(command(desc)));
+            if("1".equals(System.getenv("P06_REAL"))){
+                for(var job:List.of(first,last)){
+                    var calls=store.events(job.id(),0).filter(e->e.call()!=null&&"OK".equals(e.call().outcome()))
+                        .map(Event::call).collectList().block();
+                    assertTrue(calls.stream().anyMatch(call->GlmClient.MODEL.equals(call.reportedModel())));
+                    System.out.println("GLM "+job.id()+" "+calls.stream().map(ModelCall::tool).toList());
+                }
+            }
+            assertEquals("PENDING_REVIEW",last.status(),last.reason());
+            System.out.println("P06 "+first.id()+" -> "+next.id()+" -> "+last.id()+" sha="+last.sha());
+        }finally{runner.timeoutSeconds=300;runner.codex.toggle(false);}
+    }
+
+    /** 使用登录管理员的真实 CSRF 会话切换适配器。 */
+    void switchAgent(boolean enabled){
+        web.patch().uri("/api/v1/admin/agents/codex").bodyValue(Map.of("enabled",enabled))
+            .exchange().expectStatus().isOk().expectBody().jsonPath("$.enabled").isEqualTo(enabled);
     }
 }

@@ -24,6 +24,8 @@ public class Runner implements ExecutionRunner {
     public final Store store;
     public final Repositories repos;
     public final AgentAdapter agent;
+    @org.springframework.beans.factory.annotation.Autowired
+    public io.devflow.agent.CodexAdapter codex;
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(Runner.class);
     public final WorkerRuntime runtime;
     public volatile boolean ready;
@@ -37,7 +39,8 @@ public class Runner implements ExecutionRunner {
     @org.springframework.beans.factory.annotation.Value("${devflow.timeout-seconds:300}")
     public long timeoutSeconds=300;
     /** 注入仓库、存储和 Agent 适配器。 */
-    public Runner(Store store,Repositories repos,AgentAdapter agent,WorkerRuntime runtime){
+    public Runner(Store store,Repositories repos,
+                  @org.springframework.beans.factory.annotation.Qualifier("builtinAgentAdapter") AgentAdapter agent,WorkerRuntime runtime){
         this.runtime=runtime;
         this.store=store;this.repos=repos;this.agent=agent;
     }
@@ -98,11 +101,17 @@ public class Runner implements ExecutionRunner {
         Mono<Result> execution=Mono.fromCallable(()->{
             if(j.input().directory())repos.allowed(j.input());
             var files=snapshot(repos.cache(j.input().repoId()),j.sha(),j.input());
-            workspace.prepare(files,j.input().directory());
+            if("builtin".equals(j.input().agent()))workspace.prepare(files,j.input().directory());
             return files;
         }).subscribeOn(IO).onErrorMap(e->new Failure("PREPARE_FAILED"))
             .flatMap(files->store.event(j,"phase","EDIT")
-                .then(agent.run(j,workspace,call->store.event(j,"log",call.summary(),call)))
+                .then(Mono.defer(()->switch(j.input().agent()){
+                    case "builtin" -> agent.run(j,workspace,call->store.event(j,"log",call.summary(),call));
+                    case "codex" -> store.event(j,"phase","Codex CLI 0.179.0 / gpt-5.4-mini")
+                        .then(codex.run(j,new io.devflow.agent.CodexAdapter.Input(workspace,files),
+                            call->store.event(j,"log","Codex CLI 0.179.0 / "+call.outcome(),call)));
+                    default -> Mono.error(new Failure("UNKNOWN_AGENT"));
+                }))
                 .flatMap(result->collect(j,workspace,files,result,1)));
         // 以已提交的停止记录为信号，同时取消模型订阅和后续工具调用。
         Mono<Result> canceled=reactor.core.publisher.Flux.interval(Duration.ZERO,Duration.ofMillis(200))

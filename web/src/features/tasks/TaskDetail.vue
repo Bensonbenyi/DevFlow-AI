@@ -10,7 +10,7 @@ let last='', requestId=''
 import {useRoute} from 'vue-router'
 import {AccessDenied,api,base,type Task,type Preview} from '../../api'
 import {getTask,getPreview} from '../../api/tasks'
-import {describe,progressText} from './progress'
+import {describe,progressText,verificationText} from './progress'
 import FileDiff from './FileDiff.vue'
 import {useTaskEvents} from './useTaskEvents'
 const route=useRoute()
@@ -57,10 +57,13 @@ watch(()=>task.value?.status==='PENDING_REVIEW'?task.value.id:undefined,(id,_,cl
   cleanup(()=>clearInterval(timer))
 })
 
+const props=defineProps<{codex:boolean}>()
+const redoAgent=ref('builtin')
 const redoOpen=ref(false),redoDescription=ref(''),redoCriteria=ref('')
 watch(()=>route.params.id,onTaskChange,{immediate:true})
 /** 复制输入字段，保留基准和授权范围，不复制模型会话。 */
 function prepareRedo(original:Task){
+  redoAgent.value=props.codex?original.input.agent:'builtin'
   redoDescription.value=original.input.description
   redoCriteria.value=original.input.acceptanceCriteria
   redoOpen.value=true
@@ -68,7 +71,7 @@ function prepareRedo(original:Task){
 /** 同一份重做表单遇到网络异常时沿用本次新请求号。 */
 async function redo(original:Task){
   if(busy.value)return
-  const form={...original.input,sourceTaskId:original.id,description:redoDescription.value,acceptanceCriteria:redoCriteria.value}
+  const form={...original.input,agent:redoAgent.value,sourceTaskId:original.id,description:redoDescription.value,acceptanceCriteria:redoCriteria.value}
   if(last!==JSON.stringify(form)){last=JSON.stringify(form);requestId=crypto.randomUUID()}
   busy.value=true;error.value=''
   try{
@@ -101,7 +104,7 @@ async function review(decision:string){
 <button v-if="task.actions.includes('cancel')" :disabled="busy" @click="cancelTask(task.id)">取消任务</button>
 <p v-if="task.input.sourceTaskId"><RouterLink :to="'/'+task.input.sourceTaskId">来源任务 #{{task.input.sourceTaskId}}</RouterLink></p>
 <h2>{{task.input.title}}</h2><p>{{task.input.description}}</p><p>{{task.input.acceptanceCriteria}}</p>
-<code>{{task.source}} · {{task.input.repoId}} / {{task.input.branch}} / {{task.input.scope==='directory'?'项目目录':task.input.file}}<br>{{task.sha}}</code>
+<code>{{task.input.agent}} · {{task.source}} · {{task.input.repoId}} / {{task.input.branch}} / {{task.input.scope==='directory'?'项目目录':task.input.file}}<br>{{task.sha}}</code>
 <p v-if="task.expiredAt" class="notice">日志和补丁已过期，不能下载或复制重做。验收记录仍可查看。</p>
 <p v-if="task.reviewer">验收人 {{task.reviewer}} · {{new Date(task.reviewedAt).toLocaleString()}}</p>
 <p v-if="task.comment">验收意见　{{task.comment}}</p></section>
@@ -109,6 +112,8 @@ async function review(decision:string){
 <button v-if="!redoOpen" @click="prepareRedo(task)">复制重做</button>
 <form v-else @submit.prevent="redo(task)">
 <h2>沿用原提交重做</h2><p>从上方 SHA 重新开始，保留原任务和补丁。不会带入原对话。</p>
+<label v-if="props.codex && task.input.scope==='file'">重做 Agent<select v-model="redoAgent"><option value="builtin">内置</option><option value="codex">Codex CLI</option></select></label>
+<p v-else>重做 Agent　内置</p>
 <label>修改说明<textarea required maxlength="4000" rows="4" v-model="redoDescription"></textarea></label>
 <label>验收条件<textarea required maxlength="1000" rows="3" v-model="redoCriteria"></textarea></label>
 <div class="actions"><button type="button" class="light" @click="redoOpen=false">收起</button><button :disabled="busy">提交重做</button></div>
@@ -116,9 +121,7 @@ async function review(decision:string){
 <section class="panel"><h2>执行记录 {{reconnecting?'· 正在重连':''}}</h2>
 <div v-for="e in entries" :key="e.seq" class="entry"><time>{{new Date(e.at).toLocaleTimeString()}}</time>{{progressText(e)}}</div></section>
 <section v-if="diff" class="panel"><div class="top"><h2>文件变更</h2><a :href="base+'/tasks/'+task.id+'/diff?download=true'">下载补丁 ↓</a></div>
-<p v-if="diff.verification?.startsWith('VERIFY PASS ')" class="notice">离线测试通过，仍需人工验收。</p>
-<p v-else-if="diff.verification?.startsWith('VERIFY ')" class="notice">离线测试失败，请核对执行记录后决定是否驳回。</p>
-<p v-else class="notice">未自动运行测试，请在干净副本中验证补丁。</p>
+<p class="notice">{{verificationText(diff.verification)}}</p>
 <FileDiff :preview="diff"/>
 <form v-if="task.actions.includes('review')" @submit.prevent="review('ACCEPT')"><label>验收意见（驳回必填）<textarea maxlength="1000" v-model="comment"></textarea></label>
 <div class="actions"><button class="light" type="button" :disabled="busy||!comment.trim()" @click="review('REJECT')">驳回</button><button :disabled="busy">通过</button></div></form></section>
