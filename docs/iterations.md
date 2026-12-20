@@ -324,3 +324,15 @@ V12 为旧队列补写 dispatch_outbox，新建在原事务内写入。指定调
 
 - 本机 PostgreSQL、RabbitMQ 4.4.2、真实容器和替身模型，Maven verify -Dtest=BudgetTest "-Dit.test=FlowIT#lifecycle"。AMQP #799 → #801 → #802 间隔 231、227 ms。另跑 RabbitIT 验证入队后未发布、收到后未确认断线、错序、旧代次、重复与取消，唯一名额不被抢占。
 - 关闭后 verify -Dtest=BudgetTest "-Dit.test=FlowIT#lifecycle+commitVisibility"，数据库 #819 → #821 → #822 间隔 1026、1026 ms，两组均满足 AC03。原方案没有超时，保留默认轮询。All 树 208 项通过。未模拟生产集群故障。下一轮测独立节点。
+
+## X03 · 独立执行服务
+
+执行 V13 后，控制面配置 DEVFLOW_NODES_ENABLED=true、DEVFLOW_NODES_URLS（逗号分隔的 https://主机:端口）、DEVFLOW_NODES_TOKEN（32～128 位随机字母数字或下划线、连字符）、DEVFLOW_NODES_TRUST 与 DEVFLOW_NODES_PASSWORD（只含受信证书的 PKCS12 文件及密码）。节点使用独立账号、相同版本 JAR 和固定 Worker 镜像，运行以下入口。每台仅配置 NODE_ID、NODE_BIND、NODE_PORT、NODE_STATE（独占持久目录）、NODE_TOKEN、NODE_TLS_STORE、NODE_TLS_PASSWORD 和可选 NODE_IMAGE。不要复制控制面环境。时钟须同步，端口仅允许控制面访问。
+
+```sh
+java -XX:ActiveProcessorCount=2 -Xmx256m -Dloader.main=io.devflow.remote.NodeServer -cp devflow-1.0.0.jar org.springframework.boot.loader.launch.PropertiesLauncher
+```
+
+仅内置文件工具走远端，P06 仍依赖控制面本机的专用 CLI 镜像。每 2 秒心跳，节点 10 秒超时，数据库租约 12 秒，不能续已过期租约。控制面重放工具动作比对补丁后才发布。原节点失联时禁止转派，恢复相同地址、状态目录和容器引擎后确认停止。切换前暂停提交并排空，确认 execution_slots 为空且没有未停止的租约，再关节点和开关，恢复原本机镜像。
+
+本机两个独立 HTTPS 监听器共用测试 JVM 和 Docker，Maven verify -Dtest=RunnerTest "-Dit.test=RemoteIT,FlowIT#commitVisibility"。替身同 SHA 的本地、容器、远端补丁逐字相同。首测 20 次列表 P95 23 ms，#837～839 两次交接 1015、1012 ms。关闭 B 时 #840 仍持有名额，B 恢复确认停止后结算 INTERRUPTED，#841 继续，已验收 #837 不变。scripts/verify-restart.ps1 另测两次真实 Java 启动恢复，保留待审补丁与取消原因。尚未跨物理机跑三分钟负载，不推断扩容收益。下一轮验证只读复核。

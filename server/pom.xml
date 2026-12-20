@@ -15,6 +15,7 @@
   <version>1.0.0</version>
   <properties>
     <argLine>-Xms32m -Xmx256m -XX:ActiveProcessorCount=2 -Djdk.net.URLClassPath.disableClassPathURLCheck=true</argLine>
+    <start-class>io.devflow.App</start-class>
     <java.version>21</java.version>
     <spring-ai.version>2.1.1</spring-ai.version>
   </properties>

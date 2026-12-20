@@ -151,7 +151,7 @@ public class Store {
     /** 凭据只留在控制面，先处理较长的值以避免重叠部分暴露。 */
     @org.springframework.beans.factory.annotation.Autowired
     public void configure(org.springframework.core.env.Environment env){
-        credentials=List.of("DEVFLOW_ADMIN_PASSWORD","ZHIPU_API_KEY","DEVFLOW_CODEX_KEY","DB_PASSWORD","DB_MIG","DB_ADMIN","DEVFLOW_TLS_PASSWORD","devflow.rabbit.password","spring.data.redis.password","server.ssl.key-store-password").stream()
+        credentials=List.of("DEVFLOW_ADMIN_PASSWORD","ZHIPU_API_KEY","DEVFLOW_CODEX_KEY","DB_PASSWORD","DB_MIG","DB_ADMIN","DEVFLOW_TLS_PASSWORD","devflow.nodes.token","devflow.nodes.password","devflow.rabbit.password","spring.data.redis.password","server.ssl.key-store-password").stream()
             .map(env::getProperty).filter(v->v!=null&&!v.isBlank()).map(String::strip)
             .sorted(Comparator.comparingInt(String::length).reversed()).toList();
     }
@@ -291,13 +291,21 @@ public class Store {
             .flatMap(stopped->event(stopped,"status","STOPPING / TIMEOUT").thenReturn(stopped))
             .as(tx::transactional);
     }
+    /** 远端只允许在有效租约内完成并收到停止确认的候选结果。 */
+    private Mono<Void> publish(Job j,String patch){
+        return db.sql("""
+            select not exists(select from execution_leases where task_id=:id and attempt=:a
+                and (stopped_at is null or stopped_at>=expires_at))
+            """).bind("id",j.id()).bind("a",j.attempt()).map(r->r.get(0,Boolean.class)).one()
+            .flatMap(valid->valid?commitResult(j,patch,null):commitResult(j,null,"INTERRUPTED"));
+    }
     /** 控制面复核工作容器返回的补丁，真实凭据始终留在控制面。 */
     public Mono<Void> settle(Job j,String patch,String reason){
         if(reason==null && (patch.getBytes(StandardCharsets.UTF_8).length>1048576 ||
                 patch.indexOf(0)>=0 || !patch.equals(redact(patch)) ||
                 patch.lines().anyMatch(line->line.equals("GIT binary patch")||line.startsWith("Binary files "))))
             return commitResult(j,null,"DIFF_BLOCKED");
-        return commitResult(j,patch,reason);
+        return reason==null?publish(j,patch):commitResult(j,patch,reason);
     }
 
     /** 校验代次与版本，同时提交结果、事件、产物和名额释放。 */
@@ -305,7 +313,8 @@ public class Store {
         String status=reason==null?"PENDING_REVIEW":"CANCELED".equals(reason)?"CANCELED":"FAILED";
         return get(j.id()).flatMap(current->db.sql("""
             update tasks set status=:s,reason=nullif(:r,''),phase='DONE',finished_at=clock_timestamp() where id=:id and attempt=:a
-            and status=:expected and version=:version returning *
+            and status=:expected and version=:version and not exists(select from execution_leases
+              where task_id=:id and attempt=:a and stopped_at is null) returning *
             """).bind("id",j.id()).bind("a",j.attempt()).bind("s",status).bind("r",reason==null?"":reason)
             .bind("expected",j.status()).bind("version",current.version()).map(Store::map).one()).switchIfEmpty(Mono.error(new Failure(409,"STATE_CONFLICT")))
             .flatMap(done->(reason==null?artifact(j.id(),patch):Mono.<Void>empty())

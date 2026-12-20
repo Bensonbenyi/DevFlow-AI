@@ -7,6 +7,7 @@ import io.devflow.domain.Job;
 import io.devflow.git.Repositories;
 import io.devflow.task.Store;
 import io.devflow.worker.ContainerSession;
+import io.devflow.worker.ExecutionWorkspace;
 import io.devflow.worker.WorkerRuntime;
 
 import java.nio.file.*;
@@ -30,6 +31,8 @@ public class Runner implements ExecutionRunner {
     public final WorkerRuntime runtime;
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     public RabbitDispatch rabbit;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    public io.devflow.remote.RemoteRunner remote;
     public volatile boolean ready;
     @org.springframework.beans.factory.annotation.Value("${devflow.maintenance:false}")
     public boolean maintenance;
@@ -70,6 +73,7 @@ public class Runner implements ExecutionRunner {
     }
     /** 先检查本实例全部带标签容器，按完整名称和代次复核后才清理。 */
     private Mono<Void> recover(){
+        if(runtime.imageId.isEmpty())return store.active().flatMap(this::interrupt);
         return Mono.fromCallable(()->ContainerSession.docker("ps","-a","--format","{{.Names}}",
             "--filter=label=devflow.instance="+runtime.instance)).subscribeOn(IO)
             .flatMapMany(names->reactor.core.publisher.Flux.fromStream(names.lines()))
@@ -86,7 +90,12 @@ public class Runner implements ExecutionRunner {
     public Path directory(Job j){return repos.root.resolve("work").resolve(j.id()+"-"+j.attempt());}
     /** 启动时清理遗留工作区，保留已记录的停止原因。 */
     public Mono<Void> interrupt(Job j){
-        return new ContainerSession(runtime,j.id(),j.attempt()).cleanup().then(cleanup(directory(j))).then(store.settle(j,null,j.reason()==null?"INTERRUPTED":j.reason()));
+        Mono<Void> confirmation=remote!=null?remote.recover(j):store.db.sql(
+            "select 1 from execution_leases where task_id=:id and attempt=:a and stopped_at is null")
+            .bind("id",j.id()).bind("a",j.attempt()).map(r->1).one()
+            .flatMap(ignore->Mono.error(new Failure("NODE_REQUIRED")));
+        Mono<Void> local=runtime.imageId.isEmpty()?Mono.empty():new ContainerSession(runtime,j.id(),j.attempt()).cleanup();
+        return confirmation.then(local).then(cleanup(directory(j))).then(store.settle(j,null,j.reason()==null?"INTERRUPTED":j.reason()));
     }
     /** 不跟随链接，清理失败时保留名额并重试。 */
     public static Mono<Void> cleanup(Path dir){
@@ -107,20 +116,24 @@ public class Runner implements ExecutionRunner {
     public record Result(String patch,String error){}
     /** 按剩余总时限准备、编辑和检查文件，清理成功后才发布。 */
     public Mono<Void> run(Job j){
+        if(remote!=null&&"builtin".equals(j.input().agent()))return remote.run(j);
+        return execute(j,new ContainerSession(runtime,j.id(),j.attempt()));
+    }
+    /** 控制面保留模型、取消、校验及唯一发布路径，工作区可由远端代理提供。 */
+    public Mono<Void> execute(Job j,ExecutionWorkspace workspace){
         LOG.info("任务领取 task={} attempt={} stage=PREPARE",j.id(),j.attempt());
-        var workspace=new ContainerSession(runtime,j.id(),j.attempt());
         Duration remaining=Duration.between(Instant.now(),j.startedAt().plusSeconds(timeoutSeconds));
         Mono<Result> execution=Mono.fromCallable(()->{
             if(j.input().directory())repos.allowed(j.input());
             var files=snapshot(repos.cache(j.input().repoId()),j.sha(),j.input());
             if("builtin".equals(j.input().agent()))workspace.prepare(files,j.input().directory());
             return files;
-        }).subscribeOn(IO).onErrorMap(e->new Failure("PREPARE_FAILED"))
+        }).subscribeOn(IO).onErrorMap(e->!(e instanceof Failure f&&"INTERRUPTED".equals(f.getMessage())),e->new Failure("PREPARE_FAILED"))
             .flatMap(files->store.event(j,"phase","EDIT")
                 .then(Mono.defer(()->switch(j.input().agent()){
                     case "builtin" -> agent.run(j,workspace,call->store.event(j,"log",call.summary(),call));
                     case "codex" -> store.event(j,"phase","Codex CLI 0.179.0 / gpt-5.4-mini")
-                        .then(codex.run(j,new io.devflow.agent.CodexAdapter.Input(workspace,files),
+                        .then(codex.run(j,new io.devflow.agent.CodexAdapter.Input((ContainerSession)workspace,files),
                             call->store.event(j,"log","Codex CLI 0.179.0 / "+call.outcome(),call)));
                     default -> Mono.error(new Failure("UNKNOWN_AGENT"));
                 }))
@@ -130,7 +143,7 @@ public class Runner implements ExecutionRunner {
             .onBackpressureDrop().concatMap(t->store.get(j.id()),1)
             .filter(active->active.attempt()==j.attempt()&&active.status().equals("STOPPING"))
             .next().map(active->new Result(null,active.reason()));
-        return Mono.firstWithSignal(canceled,(remaining.isNegative()?Mono.<Result>error(new Failure("TIMEOUT")):execution.timeout(remaining)))
+        return Mono.firstWithSignal(canceled,workspace.watch().then(Mono.<Result>never()),(remaining.isNegative()?Mono.<Result>error(new Failure("TIMEOUT")):execution.timeout(remaining)))
             .onErrorResume(e->Mono.just(new Result(null,e instanceof Failure?e.getMessage():e instanceof TimeoutException?"TIMEOUT":"AGENT_FAILED")))
             .flatMap(result->finish(j,result,workspace.cleanup()))
             .doOnCancel(()->workspace.cleanup().subscribe());
@@ -140,7 +153,7 @@ public class Runner implements ExecutionRunner {
     public boolean verifyGreeting;
 
     /** 只对示例仓库的单文件任务启动预置测试，按最终补丁摘要区分两次结果。 */
-    private Mono<Result> collect(Job j,ContainerSession workspace,Map<String,String> files,AgentResult result,int round){
+    private Mono<Result> collect(Job j,ExecutionWorkspace workspace,Map<String,String> files,AgentResult result,int round){
         return store.event(j,"phase","CHECK").then(Mono.fromCallable(workspace::collect).subscribeOn(IO)
             .onErrorMap(e->!(e instanceof Failure),e->new Failure("ARTIFACT_FAILED"))).flatMap(patch->{
             var candidate=new Result(patch,null);
@@ -153,7 +166,7 @@ public class Runner implements ExecutionRunner {
                 String digest=HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
                     .digest(patch.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
                 return Map.entry(status,"VERIFY "+status+" round="+round+" "+elapsed+"ms base="+j.sha()+
-                    " image="+runtime.imageId+" patch="+digest);
+                    " image="+workspace.image(runtime.imageId)+" patch="+digest);
             }).subscribeOn(IO).flatMap(evidence->store.event(j,"phase",evidence.getValue()).then(Mono.defer(()->{
                 if(round==2||"PASS".equals(evidence.getKey()))return Mono.just(candidate);
                 return Mono.fromCallable(()->workspace.next(files,patch,false)).subscribeOn(IO)

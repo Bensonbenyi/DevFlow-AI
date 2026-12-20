@@ -43,7 +43,7 @@ def offline(cfg):
 def snapshot(cfg):
     result = {}
     # 兼容旧版备份，只对已经迁移的扩展表增加完整性校验。
-    extras = ("dispatch_outbox",)
+    extras = ("dispatch_outbox", "execution_leases")
     for table in TABLES + tuple(t for t in extras if query(cfg, f"select to_regclass('public.{t}')")):
         sql = f"""select count(*),encode(sha256(convert_to(coalesce(string_agg(d,'' order by d),''),'UTF8')),'hex')
                   from (select encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex') d from {table} t) s"""

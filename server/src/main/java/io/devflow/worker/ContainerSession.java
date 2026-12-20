@@ -12,7 +12,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 import reactor.util.retry.Retry;
 
-public final class ContainerSession implements ToolSession {
+public final class ContainerSession implements ExecutionWorkspace {
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(ContainerSession.class);
     private static final reactor.core.scheduler.Scheduler CLEANER=Schedulers.newBoundedElastic(1,8,"docker-clean");
     public final String name;
