@@ -140,6 +140,9 @@ public final class ContainerSession implements ExecutionWorkspace {
         return channel.request("action",Map.of("name",action.name(),"args",action.args()));
     }
 
+    /** 候选预览不冻结工作树，只供一次只读复核。 */
+    public String preview()throws Exception{return channel.request("preview","");}
+
     /** 仅接受正常退出且没有多余帧的最终补丁。 */
     public String collect()throws Exception{
         channel.send("collect","");

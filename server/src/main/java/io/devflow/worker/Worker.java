@@ -99,8 +99,15 @@ public final class Worker {
                 }
                 pipe.send("patch","OK");
             }
+            boolean previewed=false;
             for(int step=1;step<=MAX_STEPS;step++){
                 var frame=pipe.receive();
+                // 只允许控制面在编辑过程中取一次候选补丁，禁止把它作为工具调用。
+                if("preview".equals(frame.get("type").asString())&&!previewed){
+                    previewed=true;
+                    pipe.send("preview",tools.collect());
+                    frame=pipe.receive();
+                }
                 var action=frame.get("payload");
                 Failure.require("action".equals(frame.get("type").asString())&&action.size()==2
                     &&action.path("name").isString(),"TOOL_DENIED");

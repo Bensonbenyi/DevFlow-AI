@@ -66,9 +66,15 @@ final class RemoteWorkspace implements ExecutionWorkspace {
         return result;
     }
 
+    /** 预览同样独立复核，禁止远端插入模型未授权的内容。 */
+    public String preview()throws Exception{return checked("preview");}
+
+    /** 收集最终补丁。 */
+    public String collect()throws Exception{return checked("collect");}
+
     /** 在无执行权限的受限文件工具中重放全部编辑，比对原始 Git 补丁字节。 */
-    public String collect()throws Exception{
-        String patch=request("collect",null,null,null);
+    private String checked(String operation)throws Exception{
+        String patch=request(operation,null,null,null);
         Path root=Files.createTempDirectory("devflow-check-");
         try{
             var check=new FileTools(root);

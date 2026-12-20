@@ -117,6 +117,7 @@ public final class NodeServer implements AutoCloseable {
         sequence++;
         return switch(f.op()){
             case "action" -> session.act(f.action());
+            case "preview" -> session.preview();
             case "collect" -> session.collect();
             case "repair" -> session.next(f.files(),f.patch(),false);
             case "verify" -> session.next(f.files(),f.patch(),true);

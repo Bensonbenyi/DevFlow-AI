@@ -13,6 +13,7 @@ const labels:Record<string,string>={
   SENSITIVE_CONTENT:'检测到敏感内容，已停止操作',AGENT_FAILED:'模型调用失败或响应无效',
   list_files:'列出文件',search:'搜索文本',create_file:'新建文件',
   read_file:'读取文件',replace_text:'替换文本',finish:'结束编辑',unknown:'未知工具',
+  REVIEW_FAILED:'只读复核失败',sub_review:'只读子 Agent',CLEAR:'未发现遗漏，仍需人工验收',FINDINGS:'发现遗漏',
   OK:'成功',NO_MATCH:'原文无法唯一匹配，未修改文件'
 }
 
@@ -32,7 +33,7 @@ export function progressText(event:Progress){
   if(!call && event.type==='log')return event.message
   if(!call)return event.message.split(' / ').map(describe).join(' · ')
   const prefix='第 '+call.step+' 轮'
-  if(call.outcome==='STARTED')return prefix+' · 开始调用模型'
+  if(call.outcome==='STARTED')return prefix+(call.tool?' · '+describe(call.tool):'')+' · 开始调用模型'
   return [prefix,call.reportedModel,call.tool?describe(call.tool):'模型调用',describe(call.outcome),
     call.elapsedMs==null?'':call.elapsedMs+' ms',call.totalTokens==null?'用量未知':call.totalTokens+' tokens']
     .filter(Boolean).join(' · ')

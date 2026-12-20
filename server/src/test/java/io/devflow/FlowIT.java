@@ -109,6 +109,22 @@ class FlowIT {
         }
         /** 按输入模拟正常改码与可控异常。 */
         @Bean @Primary ModelClient mockModel(){
+            return new ModelClient(){
+                /** 编辑历史只属于父任务。 */
+                public io.devflow.model.Session open(Command input){return editor().open(input);}
+                /** 只查看候选差异和验收条件的独立替身。 */
+                public io.devflow.model.Session review(String criteria,String patch){
+                    assertEquals("4 checks",criteria);
+                    assertTrue(patch.startsWith("diff --git a/Greeting.java"));
+                    assertFalse(patch.contains("verify-ok"));
+                    return ignored->Mono.just(action("report",patch.contains("isBlank")?
+                        "{\"status\":\"CLEAR\",\"note\":\"已覆盖边界\"}":
+                        "{\"status\":\"FINDINGS\",\"note\":\"遗漏空白姓名\"}"));
+                }
+            };
+        }
+        /** 复用历史任务的同一套工具序列。 */
+        ModelClient editor(){
             return input->{
                 if(input.description().startsWith("真实示例")&&"1".equals(System.getenv("P06_REAL")))
                     return new GlmClient(System.getenv("ZHIPU_API_KEY"),true).open(input);
@@ -128,7 +144,7 @@ class FlowIT {
                     // 首次故意写错，第二次可以修正，也可以保留失败版本。
                     if(input.description().startsWith("verify-")){
                         if(n==4){
-                            assertTrue(result.contains("CHECK_FAILED"));
+                            assertTrue(result.contains("CHECK_FAILED")||result.contains("遗漏空白姓名"));
                             return Mono.just(action("read_file","{}"));
                         }
                         if(n==2)return Mono.just(action("replace_text","{\"old\":\"Hello\",\"new\":\"Hi\"}"));
@@ -1015,6 +1031,34 @@ class FlowIT {
         assertEquals(diff,store.diff(id).block());
         assertEquals("ACCEPTED",store.get(id).block().status());
         assertFalse(logs.getAll().contains("fixtureI03Leak"));
+    }
+
+    /** P05 两个历史样本对照是否遗漏空白姓名，并统计实际任务耗时与调用成本。 */
+    @Test void subReview()throws Exception{
+        web=LoginSession.admin("http://127.0.0.1:"+port).client();
+        Files.createDirectories(repos.root);
+        git(repos.root,"-c","protocol.file.allow=always","clone","-b","main",
+            Path.of("../docs/samples/i01/greeting.bundle").toAbsolutePath().toString(),"greeting-demo");
+        var builtin=(BuiltinAgentAdapter)runner.agent;
+        try{
+            for(boolean enabled:List.of(false,true)){
+                builtin.subAgent=enabled;
+                for(String label:List.of("verify-ok","verify-fail")){
+                    long start=System.nanoTime();
+                    Job j=waitFor(create(command(label)));
+                    assertEquals("PENDING_REVIEW",j.status(),j.reason());
+                    var history=store.events(j.id(),0).collectList().block();
+                    var calls=history.stream().map(Event::call).filter(Objects::nonNull)
+                        .filter(call->!call.outcome().equals("STARTED")).toList();
+                    assertEquals(enabled?1:0,calls.stream().filter(call->"sub_review".equals(call.tool())).count());
+                    assertFalse(history.toString().contains("遗漏空白姓名"));
+                    boolean fixed=store.diff(j.id()).block().contains("isBlank");
+                    assertEquals(enabled&&label.equals("verify-ok"),fixed);
+                    System.out.printf("X04 %s %s fixed=%s ms=%d calls=%d tokens=%d%n",enabled,label,fixed,
+                        (System.nanoTime()-start)/1000000,calls.size(),calls.stream().mapToInt(ModelCall::totalTokens).sum());
+                }
+            }
+        }finally{builtin.subAgent=false;}
     }
 
     /** 真实容器先失败再通过或再次失败，并按最终摘要读取验证证据。 */

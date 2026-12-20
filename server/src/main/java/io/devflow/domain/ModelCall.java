@@ -23,8 +23,9 @@ public record ModelCall(int step,String outcome,String reportedModel,Integer tot
 
     /** 为只读取 message 的旧版客户端生成可读摘要。 */
     public String summary(){
-        if("STARTED".equals(outcome))return "第 "+step+" 轮开始调用模型";
-        return "#"+step+" "+(reportedModel==null?"unreported":reportedModel)+" thinking=enabled "+
+        String prefix="sub_review".equals(tool)?"只读子 Agent · ":"";
+        if("STARTED".equals(outcome))return prefix+"第 "+step+" 轮开始调用模型";
+        return prefix+"#"+step+" "+(reportedModel==null?"unreported":reportedModel)+" thinking=enabled "+
             (tool==null?"model":tool)+" "+outcome+" "+elapsedMs+"ms"+
             (totalTokens==null?"":" tokens="+totalTokens);
     }

@@ -336,3 +336,9 @@ java -XX:ActiveProcessorCount=2 -Xmx256m -Dloader.main=io.devflow.remote.NodeSer
 仅内置文件工具走远端，P06 仍依赖控制面本机的专用 CLI 镜像。每 2 秒心跳，节点 10 秒超时，数据库租约 12 秒，不能续已过期租约。控制面重放工具动作比对补丁后才发布。原节点失联时禁止转派，恢复相同地址、状态目录和容器引擎后确认停止。切换前暂停提交并排空，确认 execution_slots 为空且没有未停止的租约，再关节点和开关，恢复原本机镜像。
 
 本机两个独立 HTTPS 监听器共用测试 JVM 和 Docker，Maven verify -Dtest=RunnerTest "-Dit.test=RemoteIT,FlowIT#commitVisibility"。替身同 SHA 的本地、容器、远端补丁逐字相同。首测 20 次列表 P95 23 ms，#837～839 两次交接 1015、1012 ms。关闭 B 时 #840 仍持有名额，B 恢复确认停止后结算 INTERRUPTED，#841 继续，已验收 #837 不变。scripts/verify-restart.ps1 另测两次真实 Java 启动恢复，保留待审补丁与取消原因。尚未跨物理机跑三分钟负载，不推断扩容收益。下一轮验证只读复核。
+
+## X04 · 单次只读复核
+
+scripts/build-worker.ps1 重建本机与节点镜像后才能启用 DEVFLOW_SUBAGENT=true。默认关闭。首次 finish 前仅预览一次补丁（复核输入最多 128 KiB），独立智谱会话只有 report 工具，保留思考策略。只向父会话返回经校验的简短意见，事件标记 sub_review、结论、耗时和用量。失败或超限停止，不视作通过。回退关闭开关并重启。
+
+Maven verify "-Dtest=BudgetTest,AgentTest" "-Dit.test=FlowIT#subReview" 与 test "-Dtest=SubAgentTest,BudgetTest" 通过。前端类型、5 项测试、构建通过。真实 PostgreSQL 和容器，模型替身复跑 P05 同 SHA 样本。单 Agent 的 verify-ok、verify-fail 均遗漏空白姓名，各 3 次 36 tokens，2872、2961 ms。复核后两项都报告遗漏，第一项修正，第二项仍遗漏，分别 7 次 84 tokens、6 次 72 tokens，2820、2853 ms。替身预设反馈，不据此推断真实模型收益或收费。另测拒绝写入、派生和伪造报告，取消与超时释放调用名额。下一轮验证人工选择的独立复核。
