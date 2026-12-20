@@ -5,7 +5,8 @@ const labels:Record<string,string>={
   CANCELED:'已取消',QUEUED:'排队中',PREPARE:'准备环境',RUNNING:'执行中',STOPPING:'正在停止并清理工作区',PENDING_REVIEW:'待验收',
   ACCEPTED:'已通过',REJECTED:'已驳回',FAILED:'执行失败',EDIT:'编辑文件',CHECK:'检查补丁',
   TIMEOUT:'执行超时',TOOL_DENIED:'工具调用超出授权范围或参数不合法',
-  STEP_LIMIT:'已达到 12 轮调用上限，请缩小任务范围',NO_CHANGES:'未产生文件改动',
+  STEP_LIMIT:'已达到调用次数上限，请缩小任务范围',TOKEN_LIMIT:'已用尽本任务的 Token 预算',
+  USAGE_UNKNOWN:'模型未报告用量，已停止后续调用',MODEL_BUSY:'模型调用名额已占用',NO_CHANGES:'未产生文件改动',
   INTERRUPTED:'服务重启，任务已中断',PREPARE_FAILED:'无法准备工作区',
   DIFF_BLOCKED:'补丁未通过范围或内容检查',ARTIFACT_FAILED:'补丁验证或保存失败',
   SENSITIVE_CONTENT:'检测到敏感内容，已停止操作',AGENT_FAILED:'模型调用失败或响应无效',
@@ -27,6 +28,6 @@ export function progressText(event:Progress){
   const prefix='第 '+call.step+' 轮'
   if(call.outcome==='STARTED')return prefix+' · 开始调用模型'
   return [prefix,call.reportedModel,call.tool?describe(call.tool):'模型调用',describe(call.outcome),
-    call.elapsedMs==null?'':call.elapsedMs+' ms',call.totalTokens==null?'':call.totalTokens+' tokens']
+    call.elapsedMs==null?'':call.elapsedMs+' ms',call.totalTokens==null?'用量未知':call.totalTokens+' tokens']
     .filter(Boolean).join(' · ')
 }

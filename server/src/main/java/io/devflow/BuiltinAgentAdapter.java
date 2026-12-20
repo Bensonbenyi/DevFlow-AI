@@ -17,6 +17,37 @@ class BuiltinAgentAdapter implements AgentAdapter {
     static final java.util.Set<String> SINGLE=java.util.Set.of("read_file","replace_text","finish");
     static final java.util.Set<String> DIRECTORY=java.util.Set.of("read_file","replace_text","finish","list_files","search","create_file");
     final ModelClient model;
+    final java.util.concurrent.atomic.AtomicBoolean calling=new java.util.concurrent.atomic.AtomicBoolean();
+    @org.springframework.beans.factory.annotation.Value("${devflow.budget.tokens:64000}")
+    long tokenLimit=64000;
+    @org.springframework.beans.factory.annotation.Value("${devflow.budget.calls:12}")
+    int callLimit=Worker.MAX_STEPS;
+    @org.springframework.beans.factory.annotation.Value("${devflow.timeout-seconds:300}")
+    long timeout=300;
+    Clock clock=Clock.systemUTC();
+
+    /** 每次执行独享累计值。用量缺失时保留未知状态，不能把未知当作免费调用。 */
+    final class Budget {
+        final Instant deadline;
+        long known;
+        boolean unknown;
+        /** 从任务开始时间计算总时限，排队时间不计入。 */
+        Budget(Instant start){deadline=start.plusSeconds(timeout);}
+        /** 发起请求前再次核对剩余时间，单轮最多等待一分钟。 */
+        Duration remaining(int step){
+            if(step>Math.min(callLimit,Worker.MAX_STEPS))throw new Failure("STEP_LIMIT");
+            if(known>=tokenLimit)throw new Failure("TOKEN_LIMIT");
+            if(unknown)throw new Failure("USAGE_UNKNOWN");
+            Duration left=Duration.between(clock.instant(),deadline);
+            if(left.isZero()||left.isNegative())throw new Failure("TIMEOUT");
+            return left.compareTo(Duration.ofSeconds(60))>0?Duration.ofSeconds(60):left;
+        }
+        /** 同一次会话的所有动作共用额度，已结束的动作仍按实际报告记账。 */
+        void record(Integer tokens){
+            if(tokens==null||tokens<=0)unknown=true;
+            else known+=tokens;
+        }
+    }
     /** 注入每次执行使用的模型客户端。 */
     BuiltinAgentAdapter(ModelClient model){this.model=model;}
     /** 为本次执行创建独立会话。 */
@@ -25,15 +56,33 @@ class BuiltinAgentAdapter implements AgentAdapter {
         return Mono.defer(()->round(model.open(j.input()),action->{
             Failure.require(allowed.contains(action.name()),"TOOL_DENIED");
             return workspace.act(action);
-        },events,1,""));
+        },events,1,"",new Budget(j.startedAt())));
     }
     /** 每轮仅执行一个完整动作，记录脱敏结果并检查剩余调用次数。 */
     Mono<Void> round(Session session,ToolSession workspace,Function<ModelCall,Mono<Void>> events,int step,String result){
-        if(step>Worker.MAX_STEPS)return Mono.error(new Failure("STEP_LIMIT"));
+        return Mono.defer(()->round(session,workspace,events,step,result,new Budget(clock.instant())));
+    }
+
+    /** 取得唯一的模型调用名额，释放后才能开始下一轮。 */
+    private Mono<Action> request(Session session,String result,Budget budget,int step){
+        return Mono.using(()->{
+            if(!calling.compareAndSet(false,true))throw new Failure("MODEL_BUSY");
+            return calling;
+        },permit->{
+            var remaining=budget.remaining(step);
+            return Mono.defer(()->session.next(result)).timeout(remaining);
+        },permit->permit.set(false),true);
+    }
+
+    /** 每轮核对预算，持久化开始事件后才真正发起模型调用。 */
+    private Mono<Void> round(Session session,ToolSession workspace,Function<ModelCall,Mono<Void>> events,
+                             int step,String result,Budget budget){
+        budget.remaining(step);
         return events.apply(ModelCall.started(step)).then(Mono.defer(()->{
             long start=System.nanoTime();
-            return Mono.defer(()->session.next(result)).timeout(Duration.ofSeconds(60))
+            return request(session,result,budget,step)
                 .switchIfEmpty(Mono.error(new Failure("AGENT_FAILED")))
+                .doOnNext(action->budget.record(action.tokens()))
                 .flatMap(action->Mono.fromCallable(()->invoke(workspace,action)).subscribeOn(Repositories.IO))
                 .onErrorResume(error->Mono.just(new Turn(null,null,reason(error))))
                 .flatMap(turn->{
@@ -42,7 +91,7 @@ class BuiltinAgentAdapter implements AgentAdapter {
                     return events.apply(call).then(Mono.defer(()->{
                         if(turn.failure()!=null)return Mono.error(new Failure(turn.failure()));
                         if("finish".equals(turn.action().name()))return Mono.empty();
-                        return round(session,workspace,events,step+1,turn.reply());
+                        return round(session,workspace,events,step+1,turn.reply(),budget);
                     }));
                 });
         }));

@@ -6,7 +6,7 @@ export type Page={capacity:number,running:number,queued:number,total:number,item
 export type Form={sourceTaskId?:string,title:string,repoId:string,branch:string,file:string|null,scope:'file'|'directory',description:string,acceptanceCriteria:string}
 export type FileStat={path:string,kind:'added'|'deleted'|'modified',added:number,deleted:number}
 export type Preview={patch:string,files:FileStat[]}
-export type Task={version:number,id:string,source:string,input:Form,sha:string,status:string,reason:string|null,reviewer:string,reviewedAt:string,actions:string[],comment:string}
+export type Task={expiredAt?:string|null,version:number,id:string,source:string,input:Form,sha:string,status:string,reason:string|null,reviewer:string,reviewedAt:string,actions:string[],comment:string}
 export type ModelCall={step:number,outcome:string,reportedModel:string|null,totalTokens:number|null,tool:string|null,elapsedMs:number|null}
 export type Progress={call?:ModelCall|null,taskId:string,seq:number,type:string,message:string,at:string}
 /** 标记服务端拒绝访问，便于页面及时清除已撤权的内容。 */

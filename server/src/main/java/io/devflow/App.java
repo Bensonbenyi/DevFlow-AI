@@ -18,6 +18,9 @@ public class App {
     /** 启动 Netty 应用与后台任务调度器。 */
     public static void main(String[] args) { SpringApplication.run(App.class,args); }
 
+    /** 统一提供可替换的清理时钟，测试无需修改系统时间。 */
+    @Bean java.time.Clock retentionClock(){return java.time.Clock.systemUTC();}
+
     /** 让任务与事件共享同一个响应式事务。 */
     @Bean TransactionalOperator tx(ReactiveTransactionManager manager) {
         return TransactionalOperator.create(manager);
@@ -116,11 +119,11 @@ record Command(String requestId,String repoId,String branch,String file,String d
 }
 record Job(long id,int attempt,Command input,String source,String sha,String status,String phase,
            long version,long seq,java.time.Instant createdAt,java.time.Instant startedAt,String reason,String reviewer,String comment,
-           String creator,java.time.Instant reviewedAt) {
+           String creator,java.time.Instant reviewedAt,java.time.Instant expiredAt) {
     /** 兼容旧任务快照和测试中的简化构造。 */
     Job(long id,int attempt,Command input,String source,String sha,String status,String phase,long version,long seq,
         java.time.Instant createdAt,java.time.Instant startedAt,String reason,String reviewer,String comment){
-        this(id,attempt,input,source,sha,status,phase,version,seq,createdAt,startedAt,reason,reviewer,comment,"local",null);
+        this(id,attempt,input,source,sha,status,phase,version,seq,createdAt,startedAt,reason,reviewer,comment,"local",null,null);
     }
     /** STOPPING 尚未清理完工作区，只有明确完成结算才能结束事件流或等待。 */
     boolean settled(){

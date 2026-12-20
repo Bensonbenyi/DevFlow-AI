@@ -32,10 +32,10 @@ class Api {
     }
 
     record View(String id,String creator,String source,String sha,Command input,String status,String phase,
-                long version,long seq,Instant createdAt,String reason,String reviewer,Instant reviewedAt,String comment,List<String> actions){
+                long version,long seq,Instant createdAt,String reason,String reviewer,Instant reviewedAt,String comment,Instant expiredAt,List<String> actions){
         /** 把长整型任务号转换为字符串并计算允许的操作。 */
         View(Job j){this(""+j.id(),j.creator(),j.source(),j.sha(),j.input(),j.status(),j.phase(),j.version(),j.seq(),
-            j.createdAt(),j.reason(),j.reviewer(),j.reviewedAt(),j.comment(),switch(j.status()){
+            j.createdAt(),j.reason(),j.reviewer(),j.reviewedAt(),j.comment(),j.expiredAt(),j.expiredAt()!=null?List.of():switch(j.status()){
                 case "QUEUED","RUNNING" -> List.of("cancel");
                 case "PENDING_REVIEW" -> List.of("download","review");
                 case "ACCEPTED" -> List.of("download");
@@ -54,6 +54,15 @@ class Api {
     /** 优先重放已有请求，首次提交才解析分支并入队。 */
     @PostMapping("/tasks")
     Mono<ResponseEntity<View>> create(@RequestBody Command input){
+        return Mono.using(()->{
+            long stamp=repos.references.tryReadLock();
+            if(stamp==0)throw new Failure(503,"MAINTENANCE");
+            return stamp;
+        },stamp->submit(input),repos.references::unlockRead);
+    }
+
+    /** 在保护引用的读锁内复查授权，直到入队事务结束。 */
+    private Mono<ResponseEntity<View>> submit(Command input){
         if(runner.frozen())return Mono.error(new Failure(503,"MAINTENANCE"));
         Command c=input.validate();
         Repo repo=repos.allowed(c);
@@ -63,6 +72,7 @@ class Api {
             if(!model.ready()) return Mono.error(new Failure(503,"KEY_REQUIRED"));
             if(c.sourceTaskId()!=null)return AccessPolicy.authorized(store,Long.parseLong(c.sourceTaskId()))
                 .flatMap(old->{
+                    if(old.expiredAt()!=null)return Mono.error(new Failure(410,"EXPIRED"));
                     Command original=old.input();
                     if(!Set.of("FAILED","CANCELED","REJECTED").contains(old.status()))
                         return Mono.error(new Failure(409,"STATE_CONFLICT"));
@@ -76,7 +86,15 @@ class Api {
     }
     /** Git 抓取完成后复查仓库权限再入队。 */
     Mono<Created> enqueue(Command c,Repo repo,String sha,Actor actor){
-        return guarded(actor,c.repoId(),store.create(c,repo.source(),sha,actor.id()));
+        Mono<Created> create=store.create(c,repo.source(),sha,actor.id());
+        if(c.sourceTaskId()!=null){
+            // 远端复核可能耗时，重做前再锁定来源，防止其在抓取期间过期。
+            create=store.db.sql("select expired_at is null from tasks where id=:id for share")
+                .bind("id",Long.parseLong(c.sourceTaskId())).map(r->r.get(0,Boolean.class)).one()
+                .filter(Boolean::booleanValue).switchIfEmpty(Mono.error(new Failure(410,"EXPIRED")))
+                .then(create).as(store.tx::transactional);
+        }
+        return guarded(actor,c.repoId(),create);
     }
 
     /** 写入时与撤权操作锁定同一成员行，确保检查和提交之间权限不变。 */
@@ -146,14 +164,19 @@ class Api {
             }))).repeat(()->!closed.get());
         });
     }
+    /** 先校验当前归属和仓库权限，防止用过期状态探测别人的任务。 */
+    Mono<Job> available(long id){
+        return AccessPolicy.authorized(store,id).flatMap(j->j.expiredAt()==null?Mono.just(j):
+            Mono.error(new Failure(410,"EXPIRED")));
+    }
     /** 新客户端同时获取文件统计与补丁，保留原有纯文本下载契约。 */
     @GetMapping(value="/tasks/{id}/diff",params="format=json")
-    Mono<Map<String,Object>> preview(@PathVariable long id){return AccessPolicy.authorized(store,id).flatMap(j->store.preview(id));}
+    Mono<Map<String,Object>> preview(@PathVariable long id){return available(id).flatMap(j->store.preview(id));}
 
     /** 以文本预览补丁或返回下载附件。 */
     @GetMapping("/tasks/{id}/diff")
     Mono<ResponseEntity<String>> diff(@PathVariable long id,@RequestParam(defaultValue="false") boolean download){
-        return AccessPolicy.authorized(store,id).flatMap(j->store.diff(id))
+        return available(id).flatMap(j->store.diff(id))
             .flatMap(patch->download?store.audit("DOWNLOAD",id,null,null).thenReturn(patch):Mono.just(patch)).map(patch->{
             var response=ResponseEntity.ok().contentType(MediaType.parseMediaType("text/plain;charset=UTF-8"));
             if(download) response.header("Content-Disposition","attachment; filename=task-"+id+".patch");
@@ -188,6 +211,7 @@ class Api {
                 f.getMessage(),e.getClass().getName(),root.getClass().getName());
         }
         String message=switch(f.getMessage()){
+            case "EXPIRED" -> "任务产物已过期，不能下载或复制重做";
             case "MAINTENANCE" -> "维护期间暂停提交和重做";
             case "BASE_UNAVAILABLE" -> "原始提交不可用，无法复制重做";
             case "INVALID_SOURCE" -> "请沿用原任务的仓库、分支和范围，并使用新请求号";

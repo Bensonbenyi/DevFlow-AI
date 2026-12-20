@@ -44,7 +44,7 @@ class Store {
             r.get("sha",String.class),r.get("status",String.class),r.get("phase",String.class),r.get("version",Long.class),
             r.get("seq",Long.class),r.get("created_at",OffsetDateTime.class).toInstant(),
             time(r,"started_at"),r.get("reason",String.class),
-            r.get("reviewer",String.class),r.get("comment",String.class),r.get("creator_id",String.class),time(r,"reviewed_at"));
+            r.get("reviewer",String.class),r.get("comment",String.class),r.get("creator_id",String.class),time(r,"reviewed_at"),time(r,"expired_at"));
     }
     /** 调度和授权共用按编号查询，HTTP 入口另行检查归属。 */
     Mono<Job> get(long id){

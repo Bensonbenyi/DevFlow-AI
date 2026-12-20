@@ -50,6 +50,7 @@ async function load(id:string,listen=true){
     const result=await api<Task>('/tasks/'+id)
     if(route.params.id!==id || (task.value && task.value.version>result.version))return
     task.value=result
+    if(result.expiredAt)diff.value=undefined
     if(listen)connect(id,()=>{if(['QUEUED','RUNNING','STOPPING'].includes(task.value?.status??''))void load(id,false)})
     if(!diff.value && result.actions.includes('download')){
       const patch=await api<Preview>('/tasks/'+id+'/diff?format=json')
@@ -159,6 +160,7 @@ async function review(decision:string){
 <p v-if="task.input.sourceTaskId"><RouterLink :to="'/'+task.input.sourceTaskId">来源任务 #{{task.input.sourceTaskId}}</RouterLink></p>
 <h2>{{task.input.title}}</h2><p>{{task.input.description}}</p><p>{{task.input.acceptanceCriteria}}</p>
 <code>{{task.source}} · {{task.input.repoId}} / {{task.input.branch}} / {{task.input.scope==='directory'?'项目目录':task.input.file}}<br>{{task.sha}}</code>
+<p v-if="task.expiredAt" class="notice">日志和补丁已过期，不能下载或复制重做。验收记录仍可查看。</p>
 <p v-if="task.reviewer">验收人 {{task.reviewer}} · {{new Date(task.reviewedAt).toLocaleString()}}</p>
 <p v-if="task.comment">验收意见　{{task.comment}}</p></section>
 <section class="panel" v-if="task.actions.includes('redo')">

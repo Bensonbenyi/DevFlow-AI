@@ -14,7 +14,7 @@ class DirectoryTest {
     private Action action(String tool,String... fields){
         var node=Worker.JSON.createObjectNode();
         for(int i=0;i<fields.length;i+=2)node.put(fields[i],fields[i+1]);
-        return new Action(tool,node,null,null);
+        return new Action(tool,node,null,1);
     }
 
     /** 只有内置示例项目默认开放目录，自定义路径需要显式授权。 */

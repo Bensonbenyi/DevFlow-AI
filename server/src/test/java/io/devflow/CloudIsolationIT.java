@@ -49,13 +49,13 @@ class CloudIsolationIT {
             return input->result->{
                 if(input.description().equals("hold")&&result.isEmpty()){
                     occupied.tryEmitEmpty();
-                    return release.asMono().thenReturn(new Action("read_file",Worker.JSON.createObjectNode(),null,null));
+                    return release.asMono().thenReturn(new Action("read_file",Worker.JSON.createObjectNode(),null,1));
                 }
                 return Mono.just(switch(result){
-                case "" -> new Action("read_file",Worker.JSON.createObjectNode(),null,null);
-                case "OK" -> new Action("finish",Worker.JSON.createObjectNode().put("summary","done"),null,null);
+                case "" -> new Action("read_file",Worker.JSON.createObjectNode(),null,1);
+                case "OK" -> new Action("finish",Worker.JSON.createObjectNode().put("summary","done"),null,1);
                 default -> new Action("replace_text",Worker.JSON.createObjectNode()
-                    .put("old","clean verify dependency:tree").put("new","verify dependency:tree # "+input.repoId()),null,null);
+                    .put("old","clean verify dependency:tree").put("new","verify dependency:tree # "+input.repoId()),null,1);
                 });
             };
         }

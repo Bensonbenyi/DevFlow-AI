@@ -13,7 +13,8 @@ record ModelCall(int step,String outcome,String reportedModel,Integer totalToken
         if(model!=null&&(!model.matches("(?i)glm-[a-z0-9._-]{1,64}")||Command.SECRET.matcher(model).find()))model=null;
         String tool=action==null?null:action.name();
         if(tool!=null&&!BuiltinAgentAdapter.DIRECTORY.contains(tool))tool="unknown";
-        return new ModelCall(step,outcome,model,action==null?null:action.tokens(),tool,
+        Integer tokens=action==null?null:action.tokens();
+        return new ModelCall(step,outcome,model,tokens!=null&&tokens>0?tokens:null,tool,
             (System.nanoTime()-start)/1_000_000);
     }
 

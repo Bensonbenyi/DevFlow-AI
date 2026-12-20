@@ -20,6 +20,8 @@ record Repo(String repoId,String source,String branch,boolean directory) {}
 @Component
 class Repositories implements RepositorySource {
     static final Scheduler IO=Schedulers.newBoundedElastic(4,32,"git-files");
+    // 跨异步线程保护 Git 抓取至入队的间隙，防止清理删除刚取得的保护引用。
+    final java.util.concurrent.locks.StampedLock references=new java.util.concurrent.locks.StampedLock();
     final Path root;
     final Map<Repo,String> sources=new LinkedHashMap<>();
 
