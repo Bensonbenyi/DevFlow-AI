@@ -75,8 +75,11 @@
       <artifactId>reactor-test</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- P02 只引入受控管理端点和指标导出器。 -->
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-actuator</artifactId></dependency>
+    <dependency><groupId>io.micrometer</groupId><artifactId>micrometer-registry-prometheus</artifactId><scope>runtime</scope></dependency>
   </dependencies>
-  
+
   <build>
     <resources><resource><directory>src/main/resources</directory></resource><resource><directory>../web/dist</directory><targetPath>static</targetPath></resource></resources>
     <plugins>

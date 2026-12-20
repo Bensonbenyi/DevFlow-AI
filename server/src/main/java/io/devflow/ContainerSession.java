@@ -146,6 +146,7 @@ final class ContainerSession implements ToolSession {
     Mono<Void> cleanup(){
         return Mono.<Void>fromCallable(()->{remove();return null;}).subscribeOn(CLEANER)
             .retryWhen(Retry.fixedDelay(Long.MAX_VALUE,Duration.ofSeconds(2)).doBeforeRetry(signal->{
+                runtime.cleanupFailures.incrementAndGet();
                 if(signal.totalRetries()%30==0)
                     LOG.warn("容器清理未确认 task={} attempt={} count={} type={}",id,attempt,
                         signal.totalRetries()+1,signal.failure().getClass().getSimpleName());

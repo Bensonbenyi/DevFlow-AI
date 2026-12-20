@@ -13,6 +13,7 @@ import reactor.core.publisher.*;
 @RestController
 @RequestMapping("/api/v1")
 class Api {
+    final java.util.concurrent.atomic.AtomicInteger subscribers=new java.util.concurrent.atomic.AtomicInteger();
     final Store store;
     final Repositories repos;
     final Runner runner;
@@ -102,7 +103,8 @@ class Api {
     Flux<ServerSentEvent<Event>> stream(@PathVariable long id,org.springframework.web.server.WebSession session,
             @RequestHeader(value="Last-Event-ID",defaultValue="0") long cursor){
         return AccessPolicy.authorized(store,id).flatMapMany(job->AccessPolicy.current()
-            .flatMapMany(a->events(id,cursor,AccessPolicy.permitted(store,a,job.input().repoId())).takeUntilOther(AccessPolicy.revoked(store,session,a,job.input().repoId()))));
+            .flatMapMany(a->events(id,cursor,AccessPolicy.permitted(store,a,job.input().repoId())).takeUntilOther(AccessPolicy.revoked(store,session,a,job.input().repoId())))
+                .doOnSubscribe(s->subscribers.incrementAndGet()).doFinally(signal->subscribers.decrementAndGet()));
     }
 
     /** 按游标分批发送已提交事件，空闲发送心跳，读到终态后关闭。 */

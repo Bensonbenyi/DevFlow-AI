@@ -36,7 +36,11 @@ class Runner implements ExecutionRunner {
     @Scheduled(fixedDelay=1000)
     public Mono<Void> tick(){
         return Mono.defer(()->ready?store.claim().flatMap(this::run):
-            recover().then(Mono.fromRunnable(()->ready=true)));
+            recover().then(Mono.fromRunnable(()->ready=true)))
+            .onErrorResume(error->{
+                LOG.warn("调度暂不可用 stage={} type={}",ready?"CLAIM":"RECOVER",category(error));
+                return Mono.empty();
+            });
     }
     /** 先检查本实例全部带标签容器，按完整名称和代次复核后才清理。 */
     private Mono<Void> recover(){
@@ -77,6 +81,7 @@ class Runner implements ExecutionRunner {
     record Result(String patch,String error){}
     /** 按剩余总时限准备、编辑和检查文件，清理成功后才发布。 */
     public Mono<Void> run(Job j){
+        LOG.info("任务领取 task={} attempt={} stage=PREPARE",j.id(),j.attempt());
         var workspace=new ContainerSession(runtime,j.id(),j.attempt());
         Duration remaining=Duration.between(Instant.now(),j.startedAt().plusSeconds(timeoutSeconds));
         Mono<Result> execution=Mono.fromCallable(()->{
@@ -103,6 +108,8 @@ class Runner implements ExecutionRunner {
 
     /** 清理和停止记录互不等待。即使写库报错也必须等清理结束，且两者成功才允许结算。 */
     Mono<Void> finish(Job j,Result result,Mono<Void> cleanup){
+        if(result.error()!=null)LOG.warn("执行异常 task={} attempt={} stage=EXECUTE reason={}",
+            j.id(),j.attempt(),result.error().matches("[A-Z_]{1,40}")?result.error():"UNKNOWN");
         Mono<Job> state="TIMEOUT".equals(result.error())?stop(j):Mono.just(j);
         return Mono.zipDelayError(cleanup.thenReturn(true),state)
             .flatMap(pair->{

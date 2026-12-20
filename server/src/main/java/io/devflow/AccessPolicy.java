@@ -55,7 +55,13 @@ class AccessPolicy implements ServerSecurityContextRepository {
                 return exchange.getResponse().setComplete();
             }))
             .authorizeExchange(c->c.pathMatchers("/api/v1/csrf","/api/v1/login").permitAll()
-                .pathMatchers("/actuator/**").denyAll()
+                .pathMatchers("/actuator","/actuator/**").access((auth,ctx)->{
+                    // 同时要求 TCP 对端为本机与管理员身份，不读取转发头。
+                    var peer=ctx.getExchange().getRequest().getRemoteAddress();
+                    boolean local=peer!=null && peer.getAddress()!=null && peer.getAddress().isLoopbackAddress();
+                    return auth.map(a->local && a.getPrincipal() instanceof Actor actor && actor.admin())
+                        .defaultIfEmpty(false).map(org.springframework.security.authorization.AuthorizationDecision::new);
+                })
                 .pathMatchers("/api/v1/admin/**").hasRole("ADMIN")
                 .pathMatchers("/api/**").authenticated().anyExchange().permitAll()).build();
     }

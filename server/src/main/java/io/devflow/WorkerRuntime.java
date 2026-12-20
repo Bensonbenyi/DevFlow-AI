@@ -6,6 +6,8 @@ import org.springframework.stereotype.Component;
 
 @Component
 final class WorkerRuntime {
+    // 清理发生在独立线程，通过当前实例归集计数。
+    final java.util.concurrent.atomic.AtomicLong cleanupFailures=new java.util.concurrent.atomic.AtomicLong();
     final String instance;
     final String imageId;
 

@@ -9,4 +9,4 @@ try {
 } finally { Pop-Location }
 & "$PSScriptRoot/build-worker.ps1"
 & "$PSScriptRoot/verify-migration.ps1" -Full
-Invoke-Checked node docs/baseline/check-tree.mjs I07 server/target/tree.json
+Invoke-Checked node docs/baseline/check-tree.mjs P02 server/target/tree.json

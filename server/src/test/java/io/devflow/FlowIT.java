@@ -515,6 +515,61 @@ class FlowIT {
         }
     }
 
+    @Autowired Operations operations;
+    /** 同时保持事件流和列表请求，注入首轮结算及名额读回断线，实库核对只结算一次。 */
+    @Test void diagnostics()throws Exception{
+        String origin="http://127.0.0.1:"+port;
+        var admin=LoginSession.admin(origin).client();
+        var member=member(admin,origin,"ops"+UUID.randomUUID().toString().substring(0,8),UUID.randomUUID().toString()).client();
+        for(String path:List.of("health","metrics","prometheus")){
+            member.get().uri("/actuator/"+path).exchange().expectStatus().isForbidden().expectBody().returnResult();
+            admin.get().uri("/actuator/"+path).exchange().expectStatus().isOk().expectBody().returnResult();
+        }
+        var job=streamJob("storage");
+        try{
+            var observer=admin.get().uri("/api/v1/tasks/"+job.id()+"/events").exchange()
+                .returnResult(Event.class).getResponseBody().collectList().toFuture();
+            operations.sample().block();
+            assertEquals(1,operations.busy.get());
+            var faulty=new Store(store.db,store.tx){
+                boolean unavailable=true;
+                /** 模拟保存时连接丢失，下一轮补写走真实事务。 */
+                @Override Mono<Void> settle(Job j,String patch,String reason){
+                    if(patch!=null)return Mono.error(new org.springframework.dao.DataAccessResourceFailureException("offline"));
+                    return super.settle(j,patch,reason);
+                }
+                /** 首次复核失败，两秒后恢复连接。 */
+                @Override Mono<Job> active(){
+                    if(!unavailable)return super.active();
+                    unavailable=false;
+                    return Mono.error(new org.springframework.dao.DataAccessResourceFailureException("offline"));
+                }
+            };
+            long start=System.nanoTime();
+            var completion=new Runner(faulty,repos,runner.agent,runner.runtime)
+                .finish(job,new Runner.Result("candidate",null),Mono.empty()).toFuture();
+            admin.get().uri("/api/v1/tasks").exchange().expectStatus().isOk().expectBody().returnResult();
+            assertFalse(completion.isDone());
+            completion.get(10,java.util.concurrent.TimeUnit.SECONDS);
+            long elapsed=(System.nanoTime()-start)/1000000;
+            observer.get(5,java.util.concurrent.TimeUnit.SECONDS);
+            var done=store.get(job.id()).block();
+            assertEquals("ARTIFACT_FAILED",done.reason());
+            assertEquals(job.attempt(),done.attempt());
+            assertEquals(1,store.events(job.id(),0).filter(e->e.message().startsWith("FAILED")).count().block());
+            operations.sample().block();
+            assertEquals(0,operations.busy.get());
+            var report=admin.get().uri("/actuator/prometheus").exchange().expectStatus().isOk()
+                .expectBody(String.class).returnResult().getResponseBody();
+            for(String name:List.of("devflow_queue_depth","devflow_slot_busy","devflow_pool_acquire_seconds",
+                "devflow_sse_active","devflow_cleanup_failures","http_server_requests_seconds","jvm_threads_live_threads"))
+                assertTrue(report.contains(name),name);
+            assertFalse(report.contains("fixtureI05Credential"));
+            System.out.println("P02 db task="+job.id()+" recovery-ms="+elapsed);
+            report.lines().filter(l->l.matches("(devflow_.*|jvm_threads_live_threads) [0-9.]+")).forEach(System.out::println);
+        }finally{fakes.pause=false;}
+    }
+
     /** 真实进程异常退出和保存中断均不得留下部分产物或继续占位。 */
     @Test void failureSettlement()throws Exception{
         var job=streamJob("save-failure");
@@ -534,6 +589,7 @@ class FlowIT {
             var worker=new ContainerSession(runner.runtime,process.id(),process.attempt());
             try{
                 worker.prepare("Greeting.java","class Greeting {}");
+                long killed=System.nanoTime();
                 ContainerSession.docker("kill",worker.name);
                 var adapter=new BuiltinAgentAdapter(c->reply->Mono.just(action("read_file","{}")));
                 var failure=assertThrows(Failure.class,()->adapter.run(process,worker,call->
@@ -541,6 +597,7 @@ class FlowIT {
                 assertEquals("AGENT_FAILED",failure.getMessage());
                 runner.finish(process,new Runner.Result(null,failure.getMessage()),worker.cleanup()).block();
                 assertEquals("AGENT_FAILED",store.get(process.id()).block().reason());
+                System.out.println("P02 worker task="+process.id()+" recovery-ms="+(System.nanoTime()-killed)/1000000);
                 assertNull(store.active().block());
             }finally{worker.cleanup().block();}
         }finally{fakes.pause=false;}
