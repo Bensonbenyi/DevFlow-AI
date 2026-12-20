@@ -1,6 +1,7 @@
 /** 从数据库领取已提交任务，在独立容器执行并结算。 */
 package io.devflow.scheduler;
 import io.devflow.agent.AgentAdapter;
+import io.devflow.agent.AgentResult;
 import io.devflow.domain.Failure;
 import io.devflow.domain.Job;
 import io.devflow.git.Repositories;
@@ -98,13 +99,11 @@ public class Runner implements ExecutionRunner {
             if(j.input().directory())repos.allowed(j.input());
             var files=snapshot(repos.cache(j.input().repoId()),j.sha(),j.input());
             workspace.prepare(files,j.input().directory());
-            return true;
+            return files;
         }).subscribeOn(IO).onErrorMap(e->new Failure("PREPARE_FAILED"))
-            .flatMap(original->store.event(j,"phase","EDIT")
+            .flatMap(files->store.event(j,"phase","EDIT")
                 .then(agent.run(j,workspace,call->store.event(j,"log",call.summary(),call)))
-                .then(store.event(j,"phase","CHECK"))
-                .then(Mono.fromCallable(()->new Result(workspace.collect(),null))
-                    .subscribeOn(IO).onErrorMap(e->!(e instanceof Failure),e->new Failure("ARTIFACT_FAILED"))));
+                .flatMap(result->collect(j,workspace,files,result,1)));
         // 以已提交的停止记录为信号，同时取消模型订阅和后续工具调用。
         Mono<Result> canceled=reactor.core.publisher.Flux.interval(Duration.ZERO,Duration.ofMillis(200))
             .onBackpressureDrop().concatMap(t->store.get(j.id()),1)
@@ -114,6 +113,33 @@ public class Runner implements ExecutionRunner {
             .onErrorResume(e->Mono.just(new Result(null,e instanceof Failure?e.getMessage():e instanceof TimeoutException?"TIMEOUT":"AGENT_FAILED")))
             .flatMap(result->finish(j,result,workspace.cleanup()))
             .doOnCancel(()->workspace.cleanup().subscribe());
+    }
+
+    @org.springframework.beans.factory.annotation.Value("${devflow.verify.greeting:false}")
+    public boolean verifyGreeting;
+
+    /** 只对示例仓库的单文件任务启动预置测试，按最终补丁摘要区分两次结果。 */
+    private Mono<Result> collect(Job j,ContainerSession workspace,Map<String,String> files,AgentResult result,int round){
+        return store.event(j,"phase","CHECK").then(Mono.fromCallable(workspace::collect).subscribeOn(IO)
+            .onErrorMap(e->!(e instanceof Failure),e->new Failure("ARTIFACT_FAILED"))).flatMap(patch->{
+            var candidate=new Result(patch,null);
+            if(!verifyGreeting||!repos.demo||!"greeting-demo".equals(j.input().repoId())||
+                !"Greeting.java".equals(j.input().file())||!"builtin".equals(j.input().agent()))return Mono.just(candidate);
+            return Mono.fromCallable(()->{
+                long start=System.nanoTime();
+                String status=workspace.next(files,patch,true);
+                long elapsed=(System.nanoTime()-start)/1_000_000;
+                String digest=HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(patch.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                return Map.entry(status,"VERIFY "+status+" round="+round+" "+elapsed+"ms base="+j.sha()+
+                    " image="+runtime.imageId+" patch="+digest);
+            }).subscribeOn(IO).flatMap(evidence->store.event(j,"phase",evidence.getValue()).then(Mono.defer(()->{
+                if(round==2||"PASS".equals(evidence.getKey()))return Mono.just(candidate);
+                return Mono.fromCallable(()->workspace.next(files,patch,false)).subscribeOn(IO)
+                    .then(result.repair().apply(evidence.getKey()))
+                    .then(Mono.defer(()->collect(j,workspace,files,result,2)));
+            })));
+        });
     }
 
     /** 清理和停止记录互不等待。即使写库报错也必须等清理结束，且两者成功才允许结算。 */

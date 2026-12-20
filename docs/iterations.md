@@ -295,3 +295,9 @@ Pop-Location
 ## R01 · 业务模块拆分
 
 沿用 API、表结构、路由和 Worker 帧协议，调用关系见 TECHNICAL。按阶段合并提交。I05_BROWSER=1 执行 scripts/verify.ps1，单元 21 通过，集成 23 通过、3 跳过。Chrome 验证 #711 续传游标 0、10、0 和 #717 日志，迁移回放、撤权、取消释放、重复验收及容器隔离通过。整理领域依赖后再次 package -DskipTests，发布包以 spring.context.exit=onRefresh 加载并核对镜像。未做云端、三分钟负载和真实远端回归。回退用 e181bfe 重新构建应用和对应 Worker，无数据库变更。
+
+## P05 · 受控离线验证
+
+重建 Worker 后设置 DEVFLOW_VERIFY_GREETING=true 启动。默认关闭，只有内置 greeting-demo 的单文件 Greeting.java 命中，目录、自定义仓库和历史任务显示未运行。只读镜像内的 Check.java 以 javac -proc:none、java -ea 运行。控制面先回收前一个容器再重建工作树，测试只得到原文件和补丁。失败时将固定错误码返给同一会话，最多续编一次，共享原时限、步数和令牌预算。验证记录按代次和最终摘要读取，仍由人验收。
+
+scripts/build-worker.ps1 和 Maven verify -Dit.test=FlowIT#verification -Dtest=BudgetTest 使用真实 Docker、PostgreSQL 和模型替身。#728 未运行，#729 第二轮通过，#730 两次失败，都可驳回。基准 833863724c13f70be781df658b2431a74435b307，镜像 sha256:fd59c6c6825fbab9092b114dfed370c7091e895dbe7723b8e4eb0db2a8076485。最终补丁分别为 29feb7c163a167c36f054f33f25398f46d907d75b84ce99c2ff00b619ee31936 和 3fc2347455dd07eeae83b7d84380f34119976f88d41c3e8a3875bf9d7556e0a6。前端 typecheck 和 4 个测试通过。未专门注入测试容器 OOM 或实测五分钟截止，后续补充故障注入。回退关闭开关或配套恢复 b6c8869。

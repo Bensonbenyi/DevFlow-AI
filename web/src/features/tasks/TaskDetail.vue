@@ -116,7 +116,9 @@ async function review(decision:string){
 <section class="panel"><h2>执行记录 {{reconnecting?'· 正在重连':''}}</h2>
 <div v-for="e in entries" :key="e.seq" class="entry"><time>{{new Date(e.at).toLocaleTimeString()}}</time>{{progressText(e)}}</div></section>
 <section v-if="diff" class="panel"><div class="top"><h2>文件变更</h2><a :href="base+'/tasks/'+task.id+'/diff?download=true'">下载补丁 ↓</a></div>
-<p class="notice">未自动运行测试，请在干净副本中验证补丁。</p>
+<p v-if="diff.verification?.startsWith('VERIFY PASS ')" class="notice">离线测试通过，仍需人工验收。</p>
+<p v-else-if="diff.verification?.startsWith('VERIFY ')" class="notice">离线测试失败，请核对执行记录后决定是否驳回。</p>
+<p v-else class="notice">未自动运行测试，请在干净副本中验证补丁。</p>
 <FileDiff :preview="diff"/>
 <form v-if="task.actions.includes('review')" @submit.prevent="review('ACCEPT')"><label>验收意见（驳回必填）<textarea maxlength="1000" v-model="comment"></textarea></label>
 <div class="actions"><button class="light" type="button" :disabled="busy||!comment.trim()" @click="review('REJECT')">驳回</button><button :disabled="busy">通过</button></div></form></section>

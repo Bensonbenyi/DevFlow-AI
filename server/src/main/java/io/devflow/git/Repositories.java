@@ -19,6 +19,7 @@ public class Repositories implements RepositorySource {
     // 跨异步线程保护 Git 抓取至入队的间隙，防止清理删除刚取得的保护引用。
     public final java.util.concurrent.locks.StampedLock references=new java.util.concurrent.locks.StampedLock();
     public final Path root;
+    public final boolean demo;
     public final Map<Repo,String> sources=new LinkedHashMap<>();
 
     /** 加载服务端的本地路径和可选远端地址。 */
@@ -29,6 +30,7 @@ public class Repositories implements RepositorySource {
                  @Value("${DEVFLOW_LOCAL:}") String local,
                  @Value("${DEVFLOW_LOCAL_DIRECTORY:}") Boolean directory){
         // 自定义仓库须由部署者另行授权，不能沿用示例项目的默认权限。
+        demo=local.isBlank();
         boolean grant=directory==null?local.isBlank():directory;
         root=Path.of(home).toAbsolutePath().normalize();
         sources.put(new Repo("greeting-demo","LOCAL","main",grant),local.isBlank()?root.resolve("greeting-demo").toString():Path.of(local).toAbsolutePath().normalize().toString());

@@ -83,6 +83,8 @@ public class GlmClient implements ModelClient {
                 return Mono.defer(()->{
                     if(previous!=null) history.add(ToolResponseMessage.builder().responses(List.of(
                         new ToolResponseMessage.ToolResponse(previous.id(),previous.name(),result))).build());
+                    // 前两条保留任务与规则，历史只按完整的请求和响应对淘汰。
+                    while(history.size()>14)history.subList(2,4).clear();
                     var completed=new AtomicReference<ChatResponse>();
                     var finish=new AtomicReference<String>("");
                     // 某些流的用量尾帧不含模型名，保留最近一帧非空标识。

@@ -88,9 +88,31 @@ public final class ContainerSession implements ToolSession {
 
     /** 每帧只传一个已校验文件，全部就绪后才能发起动作。 */
     public void prepare(Map<String,String> files,boolean directory)throws Exception{
-        Failure.require("OK".equals(start().request("prepare",Map.of("directory",directory,"count",files.size()))),"PREPARE_FAILED");
+        prepare(files,directory,"edit");
+    }
+
+    /** 在首帧固定执行阶段。 */
+    private void prepare(Map<String,String> files,boolean directory,String mode)throws Exception{
+        Failure.require("OK".equals(start().request("prepare",Map.of("directory",directory,"count",files.size(),"mode",mode))),"PREPARE_FAILED");
         for(var entry:files.entrySet())
             Failure.require("OK".equals(channel.request("file",Map.of("file",entry.getKey(),"text",entry.getValue()))),"PREPARE_FAILED");
+    }
+
+    /** 必须先确认上一容器消失，取消后禁止再创建下一个容器。 */
+    public String next(Map<String,String> files,String patch,boolean verify)throws Exception{
+        synchronized(this){
+            if(closed)throw new InterruptedException();
+            discard();
+        }
+        prepare(files,false,verify?"verify":"repair");
+        String response=channel.request("patch",Base64.getEncoder().encodeToString(patch.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        if(!verify)return response;
+        process.getOutputStream().close();
+        if(!process.waitFor(10,TimeUnit.SECONDS)||process.exitValue()!=0||channel.in().read()!=-1||
+                !"false".equals(docker("inspect","--format","{{.State.OOMKilled}}",name)))
+            throw new Failure("VERIFICATION_FAILED");
+        Failure.require(Set.of("PASS","CHECK_FAILED","COMPILE_FAILED").contains(response),"VERIFICATION_FAILED");
+        return response;
     }
 
     /** 不转发模型标识、用量、任务描述或会话。 */
@@ -133,6 +155,11 @@ public final class ContainerSession implements ToolSession {
     /** 在独立线程回收，只有引擎确认无残留后才能结算释放名额。 */
     public synchronized void remove()throws Exception{
         closed=true;
+        discard();
+    }
+
+    /** 切换阶段与最终回收复用同一套归属核对。 */
+    private void discard()throws Exception{
         if(process!=null&&process.isAlive())process.destroyForcibly().waitFor();
         String cid=owned();
         if(!cid.isEmpty()){

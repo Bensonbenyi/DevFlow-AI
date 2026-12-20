@@ -233,10 +233,17 @@ public class Store {
     }
     /** 预览读取已落库的文件统计，旧任务按补丁即时计算。 */
     public Mono<Map<String,Object>> preview(long id){
-        return db.sql("select patch,file_stats::text as stats from task_artifacts join tasks on id=task_id where id=:id")
+        return db.sql("""
+            select patch,file_stats::text as stats,(
+                select message from task_events e
+                where e.task_id=tasks.id and e.attempt=tasks.attempt and e.type='phase'
+                  and e.message like 'VERIFY %' and right(e.message,64)=task_artifacts.digest
+                order by seq desc limit 1
+            ) as evidence from task_artifacts join tasks on id=task_id where id=:id
+            """)
             .bind("id",id).map(r->{
                 String patch=r.get("patch",String.class),stats=r.get("stats",String.class);
-                return Map.<String,Object>of("patch",patch,"files",stats==null?PatchStats.parse(patch):Worker.JSON.readTree(stats));
+                return Map.<String,Object>of("patch",patch,"verification",Objects.toString(r.get("evidence"),"NOT_RUN"),"files",stats==null?PatchStats.parse(patch):Worker.JSON.readTree(stats));
             }).one().switchIfEmpty(Mono.error(new Failure(404,"NO_PATCH")));
     }
 

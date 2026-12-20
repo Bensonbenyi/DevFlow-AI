@@ -85,6 +85,20 @@ public final class Worker {
                 if(i==count-1)tools.prepare(baseline,data.get("directory").asBoolean());
                 pipe.send("file","OK");
             }
+            // 模式只能由控制面在首帧指定，模型动作没有执行命令的入口。
+            String mode=data.path("mode").asString("edit");
+            if(!mode.equals("edit")){
+                Failure.require(Set.of("verify","repair").contains(mode)&&baseline.keySet().equals(Set.of("Greeting.java")),"TOOL_DENIED");
+                var patch=pipe.receive();
+                Failure.require("patch".equals(patch.path("type").asString())&&patch.path("payload").isString(),"TOOL_DENIED");
+                Path root=Path.of("/tmp/task");
+                OfflineCheck.apply(root,new String(Base64.getDecoder().decode(patch.get("payload").asString()),java.nio.charset.StandardCharsets.UTF_8));
+                if(mode.equals("verify")){
+                    pipe.send("patch",OfflineCheck.verify(root));
+                    return;
+                }
+                pipe.send("patch","OK");
+            }
             for(int step=1;step<=MAX_STEPS;step++){
                 var frame=pipe.receive();
                 var action=frame.get("payload");

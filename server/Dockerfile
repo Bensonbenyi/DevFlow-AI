@@ -9,6 +9,7 @@ COPY --from=compiler /tmp/git-2.56.1/git /usr/local/bin/git
 RUN java -version && javac -version && git --version
 # 镜像只复制离线执行入口、校验规则与 JSON 依赖。
 COPY lib/jackson-annotations-*.jar lib/jackson-core-3*.jar lib/jackson-databind-3*.jar /opt/lib/
+COPY Check.java /opt/Check.java
 COPY classes/ /opt/classes/
 ENV HOME=/tmp/home
 USER 101:101

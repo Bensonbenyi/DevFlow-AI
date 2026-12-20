@@ -33,6 +33,7 @@ public class BuiltinAgentAdapter implements AgentAdapter {
     /** 每次执行独享累计值。用量缺失时保留未知状态，不能把未知当作免费调用。 */
     public final class Budget {
         final Instant deadline;
+        int lastStep;
         long known;
         boolean unknown;
         /** 从任务开始时间计算总时限，排队时间不计入。 */
@@ -55,12 +56,20 @@ public class BuiltinAgentAdapter implements AgentAdapter {
     /** 注入每次执行使用的模型客户端。 */
     public BuiltinAgentAdapter(ModelClient model){this.model=model;}
     /** 为本次执行创建独立会话。 */
-    public Mono<Void> run(Job j,ToolSession workspace,Function<ModelCall,Mono<Void>> events){
+    public Mono<AgentResult> run(Job j,ToolSession workspace,Function<ModelCall,Mono<Void>> events){
         var allowed=j.input().directory()?DIRECTORY:SINGLE;
-        return Mono.defer(()->round(model.open(j.input()),action->{
-            Failure.require(allowed.contains(action.name()),"TOOL_DENIED");
-            return workspace.act(action);
-        },events,1,"",new Budget(j.startedAt())));
+        return Mono.defer(()->{
+            var budget=new Budget(j.startedAt());
+            var session=model.open(j.input());
+            ToolSession tools=action->{
+                Failure.require(allowed.contains(action.name()),"TOOL_DENIED");
+                return workspace.act(action);
+            };
+            // 把失败证据作为 finish 的响应交回原会话，保留工具调用标识。
+            return round(session,tools,events,1,"",budget).thenReturn(new AgentResult(reason->
+                Mono.defer(()->round(session,tools,events,budget.lastStep+1,
+                    "离线验证失败 "+reason+"。仅再修正一次，先重新读取文件，完成后调用 finish。",budget))));
+        });
     }
     /** 每轮仅执行一个完整动作，记录脱敏结果并检查剩余调用次数。 */
     public Mono<Void> round(Session session,ToolSession workspace,Function<ModelCall,Mono<Void>> events,int step,String result){
@@ -82,6 +91,7 @@ public class BuiltinAgentAdapter implements AgentAdapter {
     private Mono<Void> round(Session session,ToolSession workspace,Function<ModelCall,Mono<Void>> events,
                              int step,String result,Budget budget){
         budget.remaining(step);
+        budget.lastStep=step;
         return events.apply(ModelCall.started(step)).then(Mono.defer(()->{
             long start=System.nanoTime();
             return request(session,result,budget,step)

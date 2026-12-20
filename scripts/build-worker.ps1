@@ -14,9 +14,10 @@ if((Get-FileHash $archive).Hash -ne 'f0b0bf89264b9bd2e1c640363e7529643989da76281
 $context='server/target/worker'
 Invoke-Checked .\mvnw.cmd -B -ntp -f server/pom.xml compile dependency:copy-dependencies '-DincludeArtifactIds=jackson-core,jackson-databind,jackson-annotations' '-DoutputDirectory=target/worker/lib'
 Copy-Item $archive $context
+Copy-Item demo/Check.java $context
 $classes="$context/classes/io/devflow"
 New-Item -ItemType Directory -Force $classes | Out-Null
-foreach($name in 'worker/Worker','worker/Worker$Channel','git/GitProcess','worker/FileTools','worker/PatchCollector','domain/Command','domain/Failure','domain/Action'){
+foreach($name in 'worker/OfflineCheck','worker/Worker','worker/Worker$Channel','git/GitProcess','worker/FileTools','worker/PatchCollector','domain/Command','domain/Failure','domain/Action'){
   $dest=Join-Path $classes "$name.class"
   New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
   Copy-Item -LiteralPath "server/target/classes/io/devflow/$name.class" -Destination $dest

@@ -95,6 +95,16 @@ class FlowIT {
                     if(input.description().equals("hang"))return Mono.<Action>never().doOnCancel(aborted::incrementAndGet);
                     if(input.description().equals("timeout"))return Mono.error(new java.util.concurrent.TimeoutException());
                     if(input.description().equals("escape"))return Mono.just(action("read_file","{\"path\":\"../secret\"}"));
+                    // 首次故意写错，第二次可以修正，也可以保留失败版本。
+                    if(input.description().startsWith("verify-")){
+                        if(n==4){
+                            assertTrue(result.contains("CHECK_FAILED"));
+                            return Mono.just(action("read_file","{}"));
+                        }
+                        if(n==2)return Mono.just(action("replace_text","{\"old\":\"Hello\",\"new\":\"Hi\"}"));
+                        if(n==5&&input.description().equals("verify-ok"))
+                            return Mono.just(action("replace_text","{\"old\":\"Hi, \\\" + name\",\"new\":\"Hello, \\\" + (name == null || name.isBlank() ? \\\"guest\\\" : name)\"}"));
+                    }
                     if(n==1||input.description().equals("loop"))return Mono.just(action("read_file","{}"));
                     if(n==2&&input.description().equals("redact"))
                         return Mono.just(new Action("replace_text",Worker.JSON.createObjectNode()
@@ -975,5 +985,33 @@ class FlowIT {
         assertEquals(diff,store.diff(id).block());
         assertEquals("ACCEPTED",store.get(id).block().status());
         assertFalse(logs.getAll().contains("fixtureI03Leak"));
+    }
+
+    /** 真实容器先失败再通过或再次失败，并按最终摘要读取验证证据。 */
+    @Test void verification()throws Exception{
+        web=LoginSession.admin("http://127.0.0.1:"+port).client();
+        Files.createDirectories(repos.root);
+        git(repos.root,"-c","protocol.file.allow=always","clone","-b","main",
+            Path.of("../docs/samples/i01/greeting.bundle").toAbsolutePath().toString(),"greeting-demo");
+        try{
+            for(String desc:List.of("unchecked","verify-ok","verify-fail")){
+                runner.verifyGreeting=!desc.equals("unchecked");
+                var job=waitFor(create(command(desc)));
+                var history=store.events(job.id(),0).map(Event::message).collectList().block();
+                assertEquals("PENDING_REVIEW",job.status(),history.toString());
+                var evidence=history.stream().filter(line->line.startsWith("VERIFY ")).toList();
+                assertEquals(runner.verifyGreeting?2:0,evidence.size(),history.toString());
+                String summary=(String)store.preview(job.id()).block().get("verification");
+                System.out.println(desc+" "+summary);
+                if(!runner.verifyGreeting)assertEquals("NOT_RUN",summary);
+                else{
+                    assertTrue(evidence.getFirst().startsWith("VERIFY CHECK_FAILED round=1"));
+                    assertEquals(evidence.getLast(),summary);
+                    assertTrue(summary.startsWith(desc.equals("verify-ok")?"VERIFY PASS":"VERIFY CHECK_FAILED"));
+                    assertTrue(summary.contains(job.sha())&&summary.contains(runner.runtime.imageId));
+                }
+                assertEquals("REJECTED",store.review(job.id(),"REJECT","重复测试").block().status());
+            }
+        }finally{runner.verifyGreeting=false;}
     }
 }

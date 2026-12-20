@@ -9,5 +9,5 @@ import reactor.core.publisher.Mono;
 
 public interface AgentAdapter {
     /** 在指定工作文件上执行任务并等待事件落库。 */
-    Mono<Void> run(Job j,ToolSession workspace,Function<ModelCall,Mono<Void>> events);
+    Mono<AgentResult> run(Job j,ToolSession workspace,Function<ModelCall,Mono<Void>> events);
 }
