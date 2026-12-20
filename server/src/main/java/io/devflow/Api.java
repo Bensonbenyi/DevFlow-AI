@@ -54,6 +54,7 @@ class Api {
     /** 优先重放已有请求，首次提交才解析分支并入队。 */
     @PostMapping("/tasks")
     Mono<ResponseEntity<View>> create(@RequestBody Command input){
+        if(runner.frozen())return Mono.error(new Failure(503,"MAINTENANCE"));
         Command c=input.validate();
         Repo repo=repos.allowed(c);
         return AccessPolicy.current().flatMap(actor->AccessPolicy.requireRepo(store,actor,c.repoId()))
@@ -187,6 +188,7 @@ class Api {
                 f.getMessage(),e.getClass().getName(),root.getClass().getName());
         }
         String message=switch(f.getMessage()){
+            case "MAINTENANCE" -> "维护期间暂停提交和重做";
             case "BASE_UNAVAILABLE" -> "原始提交不可用，无法复制重做";
             case "INVALID_SOURCE" -> "请沿用原任务的仓库、分支和范围，并使用新请求号";
             case "FORBIDDEN" -> "无权访问此任务";

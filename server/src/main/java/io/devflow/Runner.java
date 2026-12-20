@@ -24,6 +24,13 @@ class Runner implements ExecutionRunner {
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(Runner.class);
     final WorkerRuntime runtime;
     volatile boolean ready;
+    @org.springframework.beans.factory.annotation.Value("${devflow.maintenance:false}")
+    boolean maintenance;
+    @org.springframework.beans.factory.annotation.Value("${devflow.pause-scheduling:false}")
+    boolean pauseScheduling;
+
+    /** 备份窗口不再领取新任务，已经运行的任务仍能正常结算。 */
+    boolean frozen(){return maintenance || Files.exists(repos.root.resolve(".backup"));}
     @org.springframework.beans.factory.annotation.Value("${devflow.timeout-seconds:300}")
     long timeoutSeconds=300;
     /** 注入仓库、存储和 Agent 适配器。 */
@@ -35,7 +42,8 @@ class Runner implements ExecutionRunner {
     /** 首次轮询处理遗留任务，以后等待本轮结算结束再查名额。 */
     @Scheduled(fixedDelay=1000)
     public Mono<Void> tick(){
-        return Mono.defer(()->ready?store.claim().flatMap(this::run):
+        return Mono.defer(()->frozen()?Mono.<Void>empty():ready?
+            (pauseScheduling?Mono.<Void>empty():store.claim().flatMap(this::run)):
             recover().then(Mono.fromRunnable(()->ready=true)))
             .onErrorResume(error->{
                 LOG.warn("调度暂不可用 stage={} type={}",ready?"CLAIM":"RECOVER",category(error));
