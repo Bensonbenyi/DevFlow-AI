@@ -1,5 +1,14 @@
 /** 显式启用的 GitHub 临时分支验收，只推送两个已公开的历史提交。 */
 package io.devflow;
+import io.devflow.domain.Action;
+import io.devflow.domain.Command;
+import io.devflow.domain.Job;
+import io.devflow.git.Repositories;
+import io.devflow.http.Api;
+import io.devflow.model.ModelClient;
+import io.devflow.scheduler.Runner;
+import io.devflow.task.Store;
+import io.devflow.worker.Worker;
 
 import java.nio.file.Path;
 import java.time.Duration;
@@ -36,7 +45,7 @@ class CloudIsolationIT {
         @Bean @Primary Repositories repository(){
             return new Repositories("target/cloud-test",URL,BRANCH){
                 /** 成功场景走正式抓取逻辑。 */
-                @Override void fetch(Path dir,String protocol,String url,String branch)throws Exception{
+                @Override public void fetch(Path dir,String protocol,String url,String branch)throws Exception{
                     if(deny)git(dir,"-c","protocol.https.allow=always","-c",
                         "http.extraHeader=Authorization: Basic ZGV2ZmxvdzppbnZhbGlk","fetch","--depth=1",url,branch);
                     else super.fetch(dir,protocol,url,branch);

@@ -1,5 +1,10 @@
 /** 云端压测只使用测试库和固定输入，不调用付费模型。 */
 package io.devflow;
+import io.devflow.domain.*;
+import io.devflow.task.Store;
+import io.devflow.git.Repositories;
+import io.devflow.worker.ContainerSession;
+import io.devflow.scheduler.Runner;
 import java.util.Arrays;
 import org.springframework.boot.SpringApplication;
 import org.springframework.context.annotation.*;
@@ -16,7 +21,7 @@ public class Load {
     @Bean @Primary Store manual(org.springframework.r2dbc.core.DatabaseClient db,org.springframework.transaction.reactive.TransactionalOperator tx){
         return new Store(db,tx){
             /** 禁止后台轮询与本次演练争抢。 */
-            @Override Mono<Job> claim(){return Mono.empty();}
+            @Override public Mono<Job> claim(){return Mono.empty();}
         };
     }
     /** 单个任务持有容器期间持续三分钟写入 180 条编号日志。 */

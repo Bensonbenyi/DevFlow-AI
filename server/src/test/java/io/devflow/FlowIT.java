@@ -1,5 +1,26 @@
 /** 在独立 PostgreSQL 库中覆盖任务、事件、验收和失败清理。 */
 package io.devflow;
+import io.devflow.agent.BuiltinAgentAdapter;
+import io.devflow.domain.Action;
+import io.devflow.domain.Actor;
+import io.devflow.domain.Command;
+import io.devflow.domain.Event;
+import io.devflow.domain.Failure;
+import io.devflow.domain.Job;
+import io.devflow.domain.ModelCall;
+import io.devflow.git.Repositories;
+import io.devflow.http.Api;
+import io.devflow.http.EventStream;
+import io.devflow.identity.AccessPolicy;
+import io.devflow.model.GlmClient;
+import io.devflow.model.ModelClient;
+import io.devflow.ops.Operations;
+import io.devflow.scheduler.Runner;
+import io.devflow.task.PatchStats;
+import io.devflow.task.Store;
+import io.devflow.worker.ContainerSession;
+import io.devflow.worker.FileTools;
+import io.devflow.worker.Worker;
 
 import java.nio.file.*;
 import java.time.*;
@@ -18,7 +39,7 @@ import org.springframework.transaction.reactive.TransactionSynchronization;
 import org.springframework.transaction.reactive.TransactionSynchronizationManager;
 import reactor.core.publisher.*;
 import reactor.test.StepVerifier;
-import static io.devflow.Repositories.git;
+import static io.devflow.git.Repositories.git;
 import static org.junit.jupiter.api.Assertions.*;
 
 @org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
@@ -44,14 +65,14 @@ class FlowIT {
                                        org.springframework.transaction.reactive.TransactionalOperator tx){
             return new Store(db,tx){
                 /** 测试手动领取时不让轮询器竞抢。 */
-                @Override Mono<Job> claim(){return pause?Mono.empty():super.claim();}
+                @Override public Mono<Job> claim(){return pause?Mono.empty():super.claim();}
             };
         }
         /** 把测试远端映射为独立的临时裸仓库。 */
         @Bean @Primary Repositories fixture(){
             return new Repositories("target/fixture","https://example.invalid/demo.git","main"){
                 /** 仅在测试中改用本地文件协议。 */
-                @Override void fetch(Path dir,String protocol,String url,String branch)throws Exception{
+                @Override public void fetch(Path dir,String protocol,String url,String branch)throws Exception{
                     if(protocol.equals("https")&&!expected.equals(provided))throw new java.io.IOException("denied");
                     if(protocol.equals("https"))super.fetch(dir,"file",root.resolve("remote.git").toString(),branch);
                     else super.fetch(dir,protocol,url,branch);
@@ -147,7 +168,7 @@ class FlowIT {
         /** 使用与正式服务相同的连接池和事务管理器。 */
         CommitGate(){super(FlowIT.this.store.db,FlowIT.this.store.tx);}
         /** 写入事件时注册提交回调，避免在事务体内提前阻塞结果产生。 */
-        @Override Mono<Void> event(Job job,String type,String message){
+        @Override public Mono<Void> event(Job job,String type,String message){
             return super.event(job,type,message).then(TransactionSynchronizationManager.forCurrentTransaction()
                 .doOnNext(manager->manager.registerSynchronization(new TransactionSynchronization(){
                     /** 通知测试线程已进入提交阶段，等待放行或注入失败。 */
@@ -300,6 +321,7 @@ class FlowIT {
     }
 
     @Autowired Api api;
+    @Autowired EventStream stream;
     /** 在实库领取一次，由测试替身控制日志输出时序。 */
     Job streamJob(String name)throws Exception{
         for(int i=0;!runner.ready&&i<100;i++)Thread.sleep(100);
@@ -346,7 +368,7 @@ class FlowIT {
             for(String path:List.of("","/diff","/diff?format=json","/diff?download=true","/events"))
                 a.client().get().uri(url+path).exchange().expectStatus().isForbidden().expectBody().returnResult();
             for(String path:List.of("/cancel","/review"))
-                a.client().post().uri(url+path).bodyValue(new Api.Review("ACCEPT","")).exchange().expectStatus().isForbidden().expectBody().returnResult();
+                a.client().post().uri(url+path).bodyValue(new io.devflow.http.ReviewApi.Review("ACCEPT","")).exchange().expectStatus().isForbidden().expectBody().returnResult();
             var redo=new Command(UUID.randomUUID().toString(),"greeting-demo","main","Greeting.java",
                 "redo","checks","builtin","redo","file",""+job.id());
             for(var input:List.of(c,redo,command("new")))
@@ -389,7 +411,7 @@ class FlowIT {
             for(String path:List.of("","/diff","/diff?format=json","/diff?download=true","/events"))
                 b.get().uri(url+path).exchange().expectStatus().isForbidden().expectBody().returnResult();
             for(String path:List.of("/cancel","/review"))
-                b.post().uri(url+path).bodyValue(new Api.Review("ACCEPT","")).exchange().expectStatus().isForbidden().expectBody().returnResult();
+                b.post().uri(url+path).bodyValue(new io.devflow.http.ReviewApi.Review("ACCEPT","")).exchange().expectStatus().isForbidden().expectBody().returnResult();
             anonymous.post().uri(url+"/cancel").cookie("SESSION",a.cookie()).exchange().expectStatus().isForbidden().expectBody().returnResult();
             var stream=a.client().get().uri(url+"/events").exchange().expectStatus().isOk()
                 .returnResult(Event.class).getResponseBody().collectList().toFuture();
@@ -534,12 +556,12 @@ class FlowIT {
             var faulty=new Store(store.db,store.tx){
                 boolean unavailable=true;
                 /** 模拟保存时连接丢失，下一轮补写走真实事务。 */
-                @Override Mono<Void> settle(Job j,String patch,String reason){
+                @Override public Mono<Void> settle(Job j,String patch,String reason){
                     if(patch!=null)return Mono.error(new org.springframework.dao.DataAccessResourceFailureException("offline"));
                     return super.settle(j,patch,reason);
                 }
                 /** 首次复核失败，两秒后恢复连接。 */
-                @Override Mono<Job> active(){
+                @Override public Mono<Job> active(){
                     if(!unavailable)return super.active();
                     unavailable=false;
                     return Mono.error(new org.springframework.dao.DataAccessResourceFailureException("offline"));
@@ -576,7 +598,7 @@ class FlowIT {
         try{
             var faulty=new Store(store.db,store.tx){
                 /** 插入后中断事务，验证补丁和待验收状态一起回滚。 */
-                @Override Mono<Void> artifact(long id,String patch){
+                @Override public Mono<Void> artifact(long id,String patch){
                     return super.artifact(id,patch).then(Mono.error(new IllegalStateException("disk fixture")));
                 }
             };
@@ -608,7 +630,7 @@ class FlowIT {
         try{
             var job=streamJob("heartbeat");
             long start=System.nanoTime();
-            var beats=Flux.range(1,5).flatMap(n->api.events(job.id(),job.seq()).next()).collectList()
+            var beats=Flux.range(1,5).flatMap(n->stream.events(job.id(),job.seq()).next()).collectList()
                 .block(Duration.ofSeconds(24));
             assertTrue(System.nanoTime()-start>=Duration.ofSeconds(15).toNanos());
             assertEquals(5,beats.size());
@@ -674,7 +696,7 @@ class FlowIT {
             Flux.range(0,6).flatMap(n->store.event(job,"log","界"+n)).then().block();
             store.event(job,"phase","CHECK").then(store.settle(job,null,"INTERRUPTED")).block();
             var observer=spy(store);
-            var slow=new Api(observer,repos,runner,api.model).events(id,0);
+            var slow=new EventStream(observer).events(id,0);
             StepVerifier.create(slow,1).expectNextCount(1).then(()->{
                 var history=stream(id,0).collectList().block(Duration.ofSeconds(12));
                 long seq=0;
@@ -765,7 +787,7 @@ class FlowIT {
         // 在占位和运行事件已写入、尚未提交时注入故障。
         var broken=new Store(store.db,store.tx){
             /** 让领取事务在最后一次写入后失败。 */
-            @Override Mono<Void> event(Job j,String type,String message){
+            @Override public Mono<Void> event(Job j,String type,String message){
                 return super.event(j,type,message).then(Mono.error(new IllegalStateException("rollback")));
             }
         };
@@ -845,15 +867,15 @@ class FlowIT {
             assertEquals(0,process.waitFor(),()->args.getFirst()+" "+output);
         }
         String review="/"+id+"/review";
-        post(review,new Api.Review("REJECT"," ")).expectStatus().isBadRequest().expectBody().jsonPath("$.code").exists();
+        post(review,new io.devflow.http.ReviewApi.Review("REJECT"," ")).expectStatus().isBadRequest().expectBody().jsonPath("$.code").exists();
         var results=Flux.merge(store.review(id,"ACCEPT","").materialize(),store.review(id,"ACCEPT","").materialize()).collectList().block();
         assertEquals(1,results.stream().filter(Signal::isOnNext).count());
-        post(review,new Api.Review("REJECT","again")).expectStatus().isEqualTo(409).expectBody().jsonPath("$.code").exists();
+        post(review,new io.devflow.http.ReviewApi.Review("REJECT","again")).expectStatus().isEqualTo(409).expectBody().jsonPath("$.code").exists();
         var cloud=new Command(UUID.randomUUID().toString(),"cloud","main","Greeting.java","reject","4 checks","builtin");
         long rejected=create(cloud);
         git(remote,"update-ref","refs/heads/main","refs/heads/version-b");
         assertEquals("PENDING_REVIEW",waitFor(rejected).status());
-        post("/"+rejected+"/review",new Api.Review("REJECT","needs revision")).expectStatus().isOk()
+        post("/"+rejected+"/review",new io.devflow.http.ReviewApi.Review("REJECT","needs revision")).expectStatus().isOk()
             .expectBody().jsonPath("$.status").isEqualTo("REJECTED");
         assertEquals(sha,store.get(rejected).block().sha());
         assertEquals(diff,store.diff(rejected).block());
@@ -878,7 +900,7 @@ class FlowIT {
         assertEquals("PENDING_REVIEW",waitFor(source.id()).status());
         var memberClient=session.client();
         var race=Flux.just(web,memberClient).flatMap(client->Mono.fromCallable(()->client.post()
-            .uri("/api/v1/tasks/"+source.id()+"/review").bodyValue(new Api.Review(client==web?"ACCEPT":"REJECT","check"))
+            .uri("/api/v1/tasks/"+source.id()+"/review").bodyValue(new io.devflow.http.ReviewApi.Review(client==web?"ACCEPT":"REJECT","check"))
             .exchange().expectBody(String.class).returnResult()).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic()))
             .collectList().block();
         assertEquals(List.of(200,409),race.stream().map(x->x.getStatus().value()).sorted().toList());

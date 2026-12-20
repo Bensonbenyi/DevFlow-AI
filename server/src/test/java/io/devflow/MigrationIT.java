@@ -1,5 +1,8 @@
 /** 对已迁移的空库和 I01 副本启动真实服务，验证重启与旧请求兼容性。 */
 package io.devflow;
+import io.devflow.identity.AccessPolicy;
+import io.devflow.model.GlmClient;
+import io.devflow.task.Store;
 
 import java.nio.file.*;
 import org.junit.jupiter.api.Test;
@@ -7,7 +10,6 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
-import org.springframework.test.web.reactive.server.WebTestClient;
 import static org.junit.jupiter.api.Assertions.*;
 
 @EnabledIfSystemProperty(named="migrationCheck",matches="true")

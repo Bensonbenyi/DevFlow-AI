@@ -204,3 +204,11 @@ javac -version
 ```
 
 按[依赖清单](DEPENDENCIES.md)先验证前端锁与构建、数据库迁移，再执行后端测试。每个阶段保留可复现证据，区分测试替身、真实模型、远端仓库、容器及真实 CLI，写入[会话记录](iterations.md)。
+
+## R01 业务目录与调用链
+
+后端入口在 `server/src/main/java/io/devflow`。App 装配服务，domain 放请求、状态快照和事件。前端从 `web/src/features/tasks/Desk.vue` 按原路由选择页面，`api/index.ts` 共用会话、CSRF 和错误处理，`api/tasks.ts` 封装任务请求。
+
+- 提交到验收。NewTask → POST /api/v1/tasks → http.Api.submit / enqueue → git.Repositories.resolve 或 retained → task.Store.create 写 tasks 与 task_events。scheduler.Runner.tick 调用 QueueStore.claim，锁定 execution_slots 后提交领取事务。Runner.run 读取固定快照，agent.BuiltinAgentAdapter 调用 model.GlmClient 和 worker.ContainerSession。容器入口为 io.devflow.worker.Worker。回收成功后 Store.settle 在同一事务发布 task_artifacts、写事件并释放名额。TaskDetail 通过 EventStream.stream 续传，ReviewApi.review 处理 POST /api/v1/tasks/{id}/review，Store.review 条件更新 tasks 并写 audit_logs。回归入口为 FlowIT、scheduler/RunnerTest、worker/IsolationIT、agent/BudgetTest。
+- 撤销授权。team/Members → DELETE /api/v1/admin/repositories/{repo}/members/{id} → identity.Grants.grant，锁 users 行后删除 repository_grants 并写 audit_logs。Api.guarded 在写事务内锁同一行再复查。详情及下载复用 AccessPolicy.authorized，EventStream 逐批检查 permitted 并通过 revoked 终止空闲连接。team/Audits 经 identity.Audits 查询审计。回归入口为 FlowIT、HttpsIT 和 scripts/verify-events.mjs。
+- ops.Operations 采集运行指标，ops.Retention 沿用任务锁与 Git 引用保护。重建镜像使用 scripts/build-worker.ps1，只复制 Worker 依赖的白名单类。

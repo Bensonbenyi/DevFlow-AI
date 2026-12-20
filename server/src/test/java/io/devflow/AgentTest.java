@@ -1,5 +1,22 @@
 /** 用本机协议替身验证模型流、取消和工具边界。 */
 package io.devflow;
+import io.devflow.agent.*;
+import io.devflow.http.TaskErrors;
+import io.devflow.worker.Workspace;
+import io.devflow.domain.Action;
+import io.devflow.domain.Actor;
+import io.devflow.domain.Command;
+import io.devflow.domain.Failure;
+import io.devflow.git.Repositories;
+import io.devflow.http.Api;
+import io.devflow.identity.AccessPolicy;
+import io.devflow.model.GlmClient;
+import io.devflow.model.ModelClient;
+import io.devflow.model.Session;
+import io.devflow.scheduler.Runner;
+import io.devflow.task.Store;
+import io.devflow.worker.FileTools;
+import io.devflow.worker.WorkerRuntime;
 
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
@@ -172,7 +189,7 @@ class AgentTest {
 
     /** 核对未预期异常不会把内部异常正文返回给调用方。 */
     @Test void unexpectedError(){
-        var response=new Api(null,null,null,null).error(new NullPointerException("private input"));
+        var response=new TaskErrors().error(new NullPointerException("private input"));
         assertEquals(500,response.getStatusCode().value());
         assertEquals("INTERNAL_ERROR",response.getBody().get("code"));
         assertFalse(response.getBody().toString().contains("private input"));
@@ -187,11 +204,11 @@ class AgentTest {
         ModelClient model=new FlowIT.Fakes().mockModel();
         var runner=new Runner(store,repos,new BuiltinAgentAdapter(model),org.mockito.Mockito.mock(WorkerRuntime.class));
         runner.ready=true;
-        var policy=new AccessPolicy(store,repos);
+        var policy=new AccessPolicy(store);
         var auth=policy.context(new Actor("test","tester",false,0)).getAuthentication();
         var client=org.springframework.test.web.reactive.server.WebTestClient
             .bindToController(new Api(store,repos,runner,model))
-            .webFilter((exchange,chain)->chain.filter(exchange).contextWrite(
+            .controllerAdvice(new TaskErrors()).webFilter((exchange,chain)->chain.filter(exchange).contextWrite(
                 org.springframework.security.core.context.ReactiveSecurityContextHolder.withAuthentication(auth))).build();
         client.post().uri("/api/v1/tasks").bodyValue(command).exchange()
             .expectStatus().isEqualTo(503).expectBody().jsonPath("$.code").isEqualTo("UNAVAILABLE");

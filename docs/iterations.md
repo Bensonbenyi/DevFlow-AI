@@ -291,3 +291,7 @@ Pop-Location
 ## R01 · 规划记录
 
 已将[按业务模块拆分前后端](plans/R01-modules.md)加入后续计划，建议在 P04 后分批实施。本次仅整理计划，尚未移动代码或改变运行行为。
+
+## R01 · 业务模块拆分
+
+沿用 API、表结构、路由和 Worker 帧协议，调用关系见 TECHNICAL。按阶段合并提交。I05_BROWSER=1 执行 scripts/verify.ps1，单元 21 通过，集成 23 通过、3 跳过。Chrome 验证 #711 续传游标 0、10、0 和 #717 日志，迁移回放、撤权、取消释放、重复验收及容器隔离通过。整理领域依赖后再次 package -DskipTests，发布包以 spring.context.exit=onRefresh 加载并核对镜像。未做云端、三分钟负载和真实远端回归。回退用 e181bfe 重新构建应用和对应 Worker，无数据库变更。

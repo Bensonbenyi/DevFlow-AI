@@ -12,4 +12,4 @@ COPY lib/jackson-annotations-*.jar lib/jackson-core-3*.jar lib/jackson-databind-
 COPY classes/ /opt/classes/
 ENV HOME=/tmp/home
 USER 101:101
-ENTRYPOINT ["java","-Xmx192m","-XX:ActiveProcessorCount=1","-Duser.home=/tmp/home","-cp","/opt/classes:/opt/lib/*","io.devflow.Worker"]
+ENTRYPOINT ["java","-Xmx192m","-XX:ActiveProcessorCount=1","-Duser.home=/tmp/home","-cp","/opt/classes:/opt/lib/*","io.devflow.worker.Worker"]

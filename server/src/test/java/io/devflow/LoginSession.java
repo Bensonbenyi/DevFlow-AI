@@ -1,5 +1,7 @@
 /** 集成测试通过真实登录和 CSRF 交换创建独立客户端，不绕过安全过滤链。 */
 package io.devflow;
+import io.devflow.domain.Actor;
+import io.devflow.identity.AccessPolicy;
 
 import java.time.Duration;
 import org.springframework.test.web.reactive.server.WebTestClient;

@@ -16,8 +16,10 @@ Invoke-Checked .\mvnw.cmd -B -ntp -f server/pom.xml compile dependency:copy-depe
 Copy-Item $archive $context
 $classes="$context/classes/io/devflow"
 New-Item -ItemType Directory -Force $classes | Out-Null
-foreach($name in 'Worker','Worker$Channel','GitProcess','FileTools','PatchCollector','Command','Failure','Action'){
-  Copy-Item -LiteralPath "server/target/classes/io/devflow/$name.class" -Destination $classes
+foreach($name in 'worker/Worker','worker/Worker$Channel','git/GitProcess','worker/FileTools','worker/PatchCollector','domain/Command','domain/Failure','domain/Action'){
+  $dest=Join-Path $classes "$name.class"
+  New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+  Copy-Item -LiteralPath "server/target/classes/io/devflow/$name.class" -Destination $dest
 }
 Invoke-Checked docker build --platform linux/amd64 -f server/Dockerfile -t $image $context
 Invoke-Checked docker image inspect --format '{{.Id}}' $image

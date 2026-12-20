@@ -1,5 +1,12 @@
 /** 显式启用时用公开 GitHub 仓库验证真实只读抓取。 */
 package io.devflow;
+import io.devflow.domain.Command;
+import io.devflow.domain.Job;
+import io.devflow.git.Repositories;
+import io.devflow.http.Api;
+import io.devflow.model.ModelClient;
+import io.devflow.scheduler.Runner;
+import io.devflow.task.Store;
 
 import java.time.Duration;
 import java.util.UUID;
@@ -9,7 +16,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.*;
-import org.springframework.test.web.reactive.server.WebTestClient;
 import reactor.core.publisher.Flux;
 import static org.junit.jupiter.api.Assertions.*;
 
