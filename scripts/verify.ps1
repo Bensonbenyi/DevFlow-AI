@@ -11,4 +11,4 @@ try {
 if($env:I05_BROWSER -eq '1'){Invoke-Checked node scripts/verify-agents.mjs}
 & "$PSScriptRoot/build-worker.ps1"
 & "$PSScriptRoot/verify-migration.ps1" -Full
-Invoke-Checked node docs/baseline/check-tree.mjs X01 server/target/tree.json
+Invoke-Checked node docs/baseline/check-tree.mjs All server/target/tree.json

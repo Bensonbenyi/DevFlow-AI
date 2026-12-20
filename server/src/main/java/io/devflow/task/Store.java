@@ -83,7 +83,8 @@ public class Store {
             .bind("description",c.description()).bind("criteria",c.acceptanceCriteria()).bind("source",source).bind("sha",sha)
             .bind("agent",Objects.toString(c.agent(),"builtin")).bind("model","codex".equals(c.agent())?"gpt-5.4-mini":"glm-5.3-flash")
             .bind("title",c.title()).map(Store::map).one()
-            .flatMap(j->event(j,"status","QUEUED").then(audit(c.sourceTaskId()==null?"CREATE":"REDO",j.id(),c.sourceTaskId(),null)).then(get(j.id())).map(job->new Created(job,true)));
+            .flatMap(j->db.sql("insert into dispatch_outbox(task_id,attempt) values(:id,:a)")
+                .bind("id",j.id()).bind("a",j.attempt()+1).then().then(event(j,"status","QUEUED")).then(audit(c.sourceTaskId()==null?"CREATE":"REDO",j.id(),c.sourceTaskId(),null)).then(get(j.id())).map(job->new Created(job,true)));
         Mono<Created> result=lockSlot().flatMap(free->replay(c,actor).switchIfEmpty(insert));
         // Mono 重载通过 singleOrEmpty 等待事务完成，提交失败时不会向 API 发出创建结果。
         return tx.transactional(result);
@@ -91,7 +92,9 @@ public class Store {
     /** 提交和领取必须锁同一行。 */
     public Mono<Boolean> lockSlot(){return new QueueStore(this).lockSlot();}
     /** 领取后再把任务交给调度器。 */
-    public Mono<Job> claim(){return new QueueStore(this).claim();}
+    public Mono<Job> claim(){return new QueueStore(this).claim(0,0);}
+    /** 只有通知中的任务及代次仍是队首时才领取。 */
+    public Mono<Job> claim(long id,int attempt){return new QueueStore(this).claim(id,attempt);}
     public record Summary(String id,String title,String creator,String agent,boolean accessible,String status,Long position,Instant queuedAt,Instant startedAt,Instant finishedAt){}
     public record Page(int capacity,int running,long queued,long total,List<Summary> items){}
     /** 转换允许为空的数据库时间戳。 */
@@ -148,7 +151,7 @@ public class Store {
     /** 凭据只留在控制面，先处理较长的值以避免重叠部分暴露。 */
     @org.springframework.beans.factory.annotation.Autowired
     public void configure(org.springframework.core.env.Environment env){
-        credentials=List.of("DEVFLOW_ADMIN_PASSWORD","ZHIPU_API_KEY","DEVFLOW_CODEX_KEY","DB_PASSWORD","DB_MIG","DB_ADMIN","DEVFLOW_TLS_PASSWORD","server.ssl.key-store-password").stream()
+        credentials=List.of("DEVFLOW_ADMIN_PASSWORD","ZHIPU_API_KEY","DEVFLOW_CODEX_KEY","DB_PASSWORD","DB_MIG","DB_ADMIN","DEVFLOW_TLS_PASSWORD","devflow.rabbit.password","spring.data.redis.password","server.ssl.key-store-password").stream()
             .map(env::getProperty).filter(v->v!=null&&!v.isBlank()).map(String::strip)
             .sorted(Comparator.comparingInt(String::length).reversed()).toList();
     }

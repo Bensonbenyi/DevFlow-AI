@@ -42,7 +42,9 @@ def offline(cfg):
 # 对整表按确定顺序计算摘要，包括事件、补丁正文、验收意见、账号、授权和审计。
 def snapshot(cfg):
     result = {}
-    for table in TABLES:
+    # 兼容旧版备份，只对已经迁移的扩展表增加完整性校验。
+    extras = ("dispatch_outbox",)
+    for table in TABLES + tuple(t for t in extras if query(cfg, f"select to_regclass('public.{t}')")):
         sql = f"""select count(*),encode(sha256(convert_to(coalesce(string_agg(d,'' order by d),''),'UTF8')),'hex')
                   from (select encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex') d from {table} t) s"""
         result[table] = query(cfg, sql)

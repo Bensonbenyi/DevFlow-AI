@@ -14,13 +14,13 @@ final class QueueStore {
             .map(r->r.get("free",Boolean.class)).one();
     }
     /** 严格锁定队首，代次、占位和事件全部提交后才向执行器返回任务。 */
-    Mono<Job> claim(){
+    Mono<Job> claim(long id,int attempt){
         Mono<Job> result=lockSlot().filter(Boolean::booleanValue).flatMap(free->store.db.sql("""
             update tasks set status='RUNNING',phase='PREPARE',attempt=attempt+1,started_at=clock_timestamp()
-            where status='QUEUED' and id=(
+            where status='QUEUED' and (:task=0 or (id=:task and attempt+1=:next)) and id=(
               select id from tasks where status='QUEUED' order by queued_at,id limit 1 for update)
             returning *
-            """).map(Store::map).one())
+            """).bind("task",id).bind("next",attempt).map(Store::map).one())
             .flatMap(j->store.db.sql("update execution_slots set task_id=:id,attempt=:a where id=1 and task_id is null")
                 .bind("id",j.id()).bind("a",j.attempt()).fetch().rowsUpdated().map(Store::one)
                 .then(store.event(j,"status","RUNNING")).then(store.get(j.id())));

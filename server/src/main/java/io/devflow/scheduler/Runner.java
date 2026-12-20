@@ -28,6 +28,8 @@ public class Runner implements ExecutionRunner {
     public io.devflow.agent.CodexAdapter codex;
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(Runner.class);
     public final WorkerRuntime runtime;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    public RabbitDispatch rabbit;
     public volatile boolean ready;
     @org.springframework.beans.factory.annotation.Value("${devflow.maintenance:false}")
     public boolean maintenance;
@@ -56,10 +58,10 @@ public class Runner implements ExecutionRunner {
     }
 
     /** 首次轮询处理遗留任务，以后等待本轮结算结束再查名额。 */
-    @Scheduled(fixedDelay=1000)
+    @Scheduled(fixedDelayString="#{${devflow.rabbit.enabled:false} ? 200 : 1000}")
     public Mono<Void> tick(){
         return Mono.defer(()->!scheduler()?Mono.<Void>fromRunnable(()->ready=true):frozen()?Mono.<Void>empty():ready?
-            (pauseScheduling?Mono.<Void>empty():store.claim().flatMap(this::run)):
+            (pauseScheduling?Mono.<Void>empty():(rabbit==null?store.claim():rabbit.claim()).flatMap(this::run)):
             recover().then(Mono.fromRunnable(()->ready=true)))
             .onErrorResume(error->{
                 LOG.warn("调度暂不可用 stage={} type={}",ready?"CLAIM":"RECOVER",category(error));

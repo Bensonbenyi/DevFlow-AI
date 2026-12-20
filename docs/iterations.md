@@ -317,3 +317,10 @@ scripts/build-worker.ps1 和 Maven verify -Dit.test=FlowIT#verification -Dtest=B
 同机两套 Netty、隔离 PostgreSQL 与 Redis 8.6.10，执行 Maven verify -Dtest=BudgetTest "-Dit.test=SharedSessionIT,FlowIT#permissions+revokeRepository"。同一 Cookie 在对端读取本人身份，内存会话 0/1，Redis 共享 1/1。异地退出后已有 SSE 在 3 秒内结束，清空后需重新登录，断线拒绝访问，故障前后任务、补丁、审计与验收字段快照一致。故障注入后立即关闭测试上下文可见 Lettuce 重连线程退出告警。另测账号停用、仓库撤权。X01 树 200 项一致，确认 Lettuce 7.8.0.RELEASE 引入 redis-authx-core 0.1.1-beta2，未配置 AuthX 扩展。前端类型、5 项测试和构建通过。
 
 本机用 docker compose --env-file .local/db.env --profile x01 up -d redis。各节点设置 DEVFLOW_SHAREDSESSION=true、SPRING_DATA_REDIS_PORT=56379、唯一 DEVFLOW_INSTANCE 和相同 DEVFLOW_SCHEDULERID（匹配唯一领取者，否则不领取）。共用数据库、受控 Git 缓存和站点，只有调度者恢复与清理。Redis 仅供受信应用访问，跨主机需单独配置 ACL 和 TLS。会话闲置 30 分钟到期。回退排空后保留一台，关闭共享并移除调度者设置，重新登录。未在生产多机启用。下一轮独立验证消息分发。
+
+## X02 · AMQP 1.0 分发
+
+V12 为旧队列补写 dispatch_outbox，新建在原事务内写入。指定调度者按空位通知队首，每秒补发已发未领的记录。适配器单线程、预取 1、确认在事务提交后。运行前迁移数据库，设置随机 DEVFLOW_RABBIT_PASSWORD，执行 scripts/start-rabbit.ps1 后启用 DEVFLOW_RABBIT_ENABLED=true。此脚本只用于本机隔离队列，跨主机须配 TLS、独立受限账号与预建持久队列 devflow.tasks。回退暂停提交、排空执行、停掉消息调度者，移除开关再启动，遗留消息经代次过滤。
+
+- 本机 PostgreSQL、RabbitMQ 4.4.2、真实容器和替身模型，Maven verify -Dtest=BudgetTest "-Dit.test=FlowIT#lifecycle"。AMQP #799 → #801 → #802 间隔 231、227 ms。另跑 RabbitIT 验证入队后未发布、收到后未确认断线、错序、旧代次、重复与取消，唯一名额不被抢占。
+- 关闭后 verify -Dtest=BudgetTest "-Dit.test=FlowIT#lifecycle+commitVisibility"，数据库 #819 → #821 → #822 间隔 1026、1026 ms，两组均满足 AC03。原方案没有超时，保留默认轮询。All 树 208 项通过。未模拟生产集群故障。下一轮测独立节点。

@@ -64,6 +64,8 @@ class FlowIT {
         @Bean @Primary Store controlled(org.springframework.r2dbc.core.DatabaseClient db,
                                        org.springframework.transaction.reactive.TransactionalOperator tx){
             return new Store(db,tx){
+                /** 消息适配器也遵守测试设置的暂停点。 */
+                @Override public Mono<Job> claim(long id,int attempt){return pause?Mono.empty():super.claim(id,attempt);}
                 /** 测试手动领取时不让轮询器竞抢。 */
                 @Override public Mono<Job> claim(){return pause?Mono.empty():super.claim();}
             };
