@@ -18,6 +18,20 @@ import reactor.core.publisher.*;
 public class EventStream {
     public final Store store;
     public final AtomicInteger subscribers=new AtomicInteger();
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private org.springframework.session.ReactiveSessionRepository<?> sessions;
+
+    /** 长连接持有的 WebSession 是本地快照，逐批重读共享会话以识别异地退出和过期。 */
+    private Mono<Boolean> allowed(org.springframework.web.server.WebSession session,io.devflow.domain.Actor actor,String repo){
+        return Mono.defer(()->{
+            if(session.isExpired()||!actor.equals(session.getAttribute(AccessPolicy.KEY)))return Mono.just(false);
+            Mono<Boolean> live=sessions==null?Mono.just(true):sessions.findById(session.getId())
+                .map(s->actor.equals(s.getAttribute(AccessPolicy.KEY))).defaultIfEmpty(false);
+            return live.filter(Boolean::booleanValue).flatMap(ok->AccessPolicy.valid(store,actor))
+                .filter(Boolean::booleanValue).flatMap(ok->AccessPolicy.permitted(store,actor,repo))
+                .defaultIfEmpty(false).onErrorReturn(false);
+        });
+    }
     /** 注入共享事务所用的数据访问服务。 */
     public EventStream(Store store){this.store=store;}
     /** 授权完成后才开始回放，停用账号主动结束已打开的连接。 */
@@ -25,7 +39,7 @@ public class EventStream {
     public Flux<ServerSentEvent<Event>> stream(@PathVariable long id,org.springframework.web.server.WebSession session,
             @RequestHeader(value="Last-Event-ID",defaultValue="0") long cursor){
         return AccessPolicy.authorized(store,id).flatMapMany(job->AccessPolicy.current()
-            .flatMapMany(a->events(id,cursor,AccessPolicy.permitted(store,a,job.input().repoId())).takeUntilOther(AccessPolicy.revoked(store,session,a,job.input().repoId())))
+            .flatMapMany(a->events(id,cursor,allowed(session,a,job.input().repoId())))
                 .doOnSubscribe(s->subscribers.incrementAndGet()).doFinally(signal->subscribers.decrementAndGet()));
     }
 

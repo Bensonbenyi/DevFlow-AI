@@ -311,3 +311,9 @@ scripts/build-worker.ps1 和 Maven verify -Dit.test=FlowIT#verification -Dtest=B
 - Chrome 执行 node scripts/verify-agents.mjs，通过固定接口验证管理员切换、单文件约束、失败提示、同源重做与禁用。已接入 I05_BROWSER 选项。本次另用 Worker 首帧和示例补丁验证空环境、200 MB 数组超出子 JVM 堆限制、提前退出、睡眠 15 秒。空环境断言通过，后三项均为 CHECK_FAILED。尚未触发内核级 OOM。
 - 回退先禁用并排空外部任务，再恢复 6a473ff 的应用与 Worker。没有数据库迁移。
 - 最终 I05_BROWSER=1、P06_CLI=1 运行 scripts/verify.ps1 成功。前端 5 项、后端单元 23 项、集成 25 项通过，云端隔离、公网 Git 和三分钟负载共 3 项跳过。Chrome #778 续传、#784 日志和 187 项依赖基线通过。新增的浏览器开关脚本另行执行通过，未发现取消时的迟到异常日志。
+
+## X01 · 双实例会话
+
+同机两套 Netty、隔离 PostgreSQL 与 Redis 8.6.10，执行 Maven verify -Dtest=BudgetTest "-Dit.test=SharedSessionIT,FlowIT#permissions+revokeRepository"。同一 Cookie 在对端读取本人身份，内存会话 0/1，Redis 共享 1/1。异地退出后已有 SSE 在 3 秒内结束，清空后需重新登录，断线拒绝访问，故障前后任务、补丁、审计与验收字段快照一致。故障注入后立即关闭测试上下文可见 Lettuce 重连线程退出告警。另测账号停用、仓库撤权。X01 树 200 项一致，确认 Lettuce 7.8.0.RELEASE 引入 redis-authx-core 0.1.1-beta2，未配置 AuthX 扩展。前端类型、5 项测试和构建通过。
+
+本机用 docker compose --env-file .local/db.env --profile x01 up -d redis。各节点设置 DEVFLOW_SHAREDSESSION=true、SPRING_DATA_REDIS_PORT=56379、唯一 DEVFLOW_INSTANCE 和相同 DEVFLOW_SCHEDULERID（匹配唯一领取者，否则不领取）。共用数据库、受控 Git 缓存和站点，只有调度者恢复与清理。Redis 仅供受信应用访问，跨主机需单独配置 ACL 和 TLS。会话闲置 30 分钟到期。回退排空后保留一台，关闭共享并移除调度者设置，重新登录。未在生产多机启用。下一轮独立验证消息分发。

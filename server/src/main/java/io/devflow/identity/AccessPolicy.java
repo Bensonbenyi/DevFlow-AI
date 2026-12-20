@@ -6,7 +6,6 @@ import io.devflow.domain.Job;
 import io.devflow.task.Store;
 
 import java.util.*;
-import java.time.Duration;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.*;
@@ -114,13 +113,6 @@ public class AccessPolicy implements ServerSecurityContextRepository {
     public Mono<SecurityContext> load(ServerWebExchange exchange){
         return exchange.getSession().flatMap(s->Mono.justOrEmpty(s.<Actor>getAttribute(KEY)))
             .filterWhen(actor->valid(store,actor)).map(this::context);
-    }
-
-    /** 长连接独立检查退出和停用，避免空闲流持有旧权限。 */
-    public static Mono<Long> revoked(Store store,WebSession session,Actor actor,String repo){
-        return Flux.interval(Duration.ofMillis(300)).onBackpressureDrop()
-            .concatMap(n->session.isExpired()||!actor.equals(session.getAttribute(KEY))?
-                Mono.just(n):valid(store,actor).flatMap(ok->ok?permitted(store,actor,repo):Mono.just(false)).filter(ok->!ok).map(ignored->n),1).next();
     }
 
     /** 将 Spring 生成的请求令牌交给同源页面。 */

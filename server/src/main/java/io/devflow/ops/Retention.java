@@ -34,7 +34,7 @@ public class Retention {
     /** 每轮限量，失败延迟重试，下次扫描仍从数据库读取未完成的引用。 */
     @Scheduled(fixedDelayString="${devflow.retention.interval-ms:3600000}")
     public Mono<Void> scheduled(){
-        return Mono.defer(()->enabled&&runner.ready?sweep():Mono.empty())
+        return Mono.defer(()->enabled&&runner.scheduler()&&runner.ready?sweep():Mono.empty())
             .retryWhen(Retry.fixedDelay(retries,Duration.ofSeconds(2)))
             .onErrorResume(e->{
                 LOG.warn("清理批次未完成，下一轮重试 type={}",e.getClass().getSimpleName());

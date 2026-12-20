@@ -34,6 +34,16 @@ public class Runner implements ExecutionRunner {
     @org.springframework.beans.factory.annotation.Value("${devflow.pause-scheduling:false}")
     public boolean pauseScheduling;
 
+    @org.springframework.beans.factory.annotation.Value("${devflow.shared-session:false}")
+    private boolean shared;
+    @org.springframework.beans.factory.annotation.Value("${devflow.scheduler-id:}")
+    private String schedulerId="";
+
+    /** 共享部署必须显式指定唯一的调度实例，其他实例也跳过启动恢复和清理。 */
+    public boolean scheduler(){
+        return schedulerId.isBlank()?!shared:runtime.instance.equals(schedulerId);
+    }
+
     /** 备份窗口不再领取新任务，已经运行的任务仍能正常结算。 */
     public boolean frozen(){return maintenance || Files.exists(repos.root.resolve(".backup"));}
     @org.springframework.beans.factory.annotation.Value("${devflow.timeout-seconds:300}")
@@ -48,7 +58,7 @@ public class Runner implements ExecutionRunner {
     /** 首次轮询处理遗留任务，以后等待本轮结算结束再查名额。 */
     @Scheduled(fixedDelay=1000)
     public Mono<Void> tick(){
-        return Mono.defer(()->frozen()?Mono.<Void>empty():ready?
+        return Mono.defer(()->!scheduler()?Mono.<Void>fromRunnable(()->ready=true):frozen()?Mono.<Void>empty():ready?
             (pauseScheduling?Mono.<Void>empty():store.claim().flatMap(this::run)):
             recover().then(Mono.fromRunnable(()->ready=true)))
             .onErrorResume(error->{

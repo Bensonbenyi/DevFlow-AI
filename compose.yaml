@@ -1,5 +1,11 @@
-# 仅在本机提供隔离的 PostgreSQL 业务库与测试库。
+# 本机数据库与显式启用的扩展服务。
 services:
+  redis:
+    profiles: [x01]
+    image: redis:8.6.10-trixie@sha256:4c41cbb77010dfba6ef03ec6c76c031f898cc4e619c9223860deb1ccf8a13728
+    ports: ["127.0.0.1:56379:6379"]
+    mem_limit: 128m
+    command: ["redis-server","--save","","--appendonly","no","--maxmemory","64mb","--maxmemory-policy","noeviction"]
   db:
     image: postgres:17.12-bookworm@sha256:d37cf83f425854e3332fe14def56d7f1562ee512fe7b7888b9754e3b62d32a85
     ports: ["127.0.0.1:55437:5432"]
