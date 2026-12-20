@@ -6,10 +6,11 @@ const [port,id]=process.argv.slice(2)
 const origin='http://127.0.0.1:'+port
 const browser=await chromium.launch({channel:'chrome'})
 // 只向本机临时端口提交登录和开户信息。
-async function post(context,path,data){
+async function post(context,path,data,method='POST'){
   const {token}=await (await context.request.get(origin+'/api/v1/csrf')).json()
-  const response=await context.request.post(origin+'/api/v1/'+path,{data,headers:{Origin:origin,'X-CSRF-TOKEN':token}})
+  const response=await context.request.fetch(origin+'/api/v1/'+path,{method,data,headers:{Origin:origin,'X-CSRF-TOKEN':token}})
   assert.ok(response.ok(),path+' '+response.status())
+  return response.json()
 }
 // 取排序后的第 95 百分位。
 function p95(values){return values.sort((a,b)=>a-b)[Math.ceil(values.length*.95)-1]}
@@ -18,7 +19,8 @@ try{
   await post(admin,'login',{username:'admin',password:process.env.DEVFLOW_ADMIN_PASSWORD})
   for(let i=0;i<2;i++){
     const user={username:'load'+randomUUID().slice(0,8),password:randomUUID()}
-    await post(admin,'admin/users',user)
+    const member=await post(admin,'admin/users',user)
+    await post(admin,'admin/repositories/greeting-demo/members/'+member.id,{},'PUT')
     const context=await browser.newContext()
     await post(context,'login',user)
     clients.push(context)

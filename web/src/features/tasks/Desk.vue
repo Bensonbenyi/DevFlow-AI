@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import {computed,ref,watch} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import {api,base,type Task,type Preview,type Options} from '../../api'
+import {AccessDenied,api,base,type Task,type Preview,type Options} from '../../api'
 import {describe,progressText} from './progress'
 import FileDiff from './FileDiff.vue'
 import Audits from './Audits.vue'
@@ -53,9 +53,13 @@ async function load(id:string,listen=true){
     if(listen)connect(id,()=>{if(['QUEUED','RUNNING','STOPPING'].includes(task.value?.status??''))void load(id,false)})
     if(!diff.value && result.actions.includes('download')){
       const patch=await api<Preview>('/tasks/'+id+'/diff?format=json')
-      if(route.params.id===id)diff.value=patch
+      if(route.params.id===id && task.value?.id===id)diff.value=patch
     }
-  }catch(e){if(route.params.id===id)fail(e)}
+  }catch(e){
+    if(route.params.id!==id)return
+    if(e instanceof AccessDenied)onTaskChange(undefined)
+    fail(e)
+  }
 }
 /** 切换任务时释放旧订阅，清空上一个任务的补丁、意见和错误。 */
 function onTaskChange(id:string|string[]|undefined){
@@ -65,6 +69,10 @@ function onTaskChange(id:string|string[]|undefined){
     else error.value='请输入数字任务号'
   }
 }
+// 服务端可能因撤权关闭连接，重连期间重新核验当前页面。
+watch(reconnecting,active=>{
+  if(active && task.value)void load(task.value.id,false)
+})
 // 运行和停止事件到达时立即刷新详情，完成事件仍由流结束回调处理。
 watch(()=>entries.value.at(-1),event=>{
   if(task.value && ['QUEUED','RUNNING'].includes(task.value.status) && event?.type==='status' && /^(RUNNING|STOPPING)/.test(event.message))void load(event.taskId,false)
@@ -122,8 +130,9 @@ async function review(decision:string){
 <div class="links"><RouterLink v-if="options?.admin" to="/admin">团队管理</RouterLink><RouterLink v-if="route.name!=='center'" to="/tasks">任务中心</RouterLink>
 <RouterLink v-if="route.name==='admin' || route.params.id || route.name==='center'" to="/">＋ 新建任务</RouterLink></div></div>
 <p v-if="error" role="alert">{{ error }}</p>
-<template v-if="route.name==='admin'"><Members v-if="options?.admin"/><Audits v-if="options?.admin"/></template>
+<template v-if="route.name==='admin'"><Members v-if="options?.admin" :repos="options.repositories.map(r=>r.repoId)"/><Audits v-if="options?.admin"/></template>
 <TaskCenter v-else-if="route.name==='center' && options" :admin="options.admin"/>
+<p v-else-if="!route.params.id && options && !repo" class="notice">暂无可用仓库，请联系管理员授权后刷新页面。</p>
 <div v-else-if="!route.params.id && options && repo" class="grid">
 <form class="panel" @submit.prevent="submit">
 <h2>修改范围</h2>

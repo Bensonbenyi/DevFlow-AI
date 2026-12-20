@@ -18,7 +18,7 @@ if(!(Test-Path .local/admin.env)){
   "DEVFLOW_ADMIN_PASSWORD=$([guid]::NewGuid().ToString('N'))" | Set-Content .local/admin.env -Encoding ascii
 }
 Get-Content .env,.local/db.env,.local/admin.env -Encoding utf8 | ForEach-Object {
-  if($_ -match '^(DEVFLOW_ADMIN_PASSWORD|ZHIPU_API_KEY|DEVFLOW_REMOTE|DEVFLOW_INSTANCE|DEVFLOW_WORKER_IMAGE|DEVFLOW_LOCAL|DEVFLOW_LOCAL_DIRECTORY|DEVFLOW_BRANCH|DEVFLOW_ASKPASS|DEVFLOW_SSH_KEY|DB_PASSWORD|DB_ADMIN|DB_MIG)=(.+)$'){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2].Trim())}
+  if($_ -match '^(DEVFLOW_ADMIN_PASSWORD|ZHIPU_API_KEY|DEVFLOW_REMOTE|DEVFLOW_INSTANCE|DEVFLOW_WORKER_IMAGE|DEVFLOW_LOCAL|DEVFLOW_LOCAL_DIRECTORY|DEVFLOW_BRANCH|DEVFLOW_ASKPASS|DEVFLOW_SSH_KEY|DEVFLOW_KNOWN_HOSTS|DB_PASSWORD|DB_ADMIN|DB_MIG)=(.+)$'){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2].Trim())}
 }
 # 当外部命令返回非零退出码时立即停止脚本。
 function Invoke-Checked { param($exe) & $exe @args; if($LASTEXITCODE){throw "Command failed $exe"} }

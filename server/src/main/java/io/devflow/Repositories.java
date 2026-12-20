@@ -36,6 +36,7 @@ class Repositories implements RepositorySource {
         sources.put(new Repo("greeting-demo","LOCAL","main",grant),local.isBlank()?root.resolve("greeting-demo").toString():Path.of(local).toAbsolutePath().normalize().toString());
         if(!remote.isBlank()){
             Failure.require(remote.matches("(https://|ssh://git@)[a-zA-Z0-9.-]+(:[0-9]+)?/[a-zA-Z0-9_./-]+")
+                && !Arrays.asList(remote.split("/")).contains("..") && !remote.contains("/./")
                 && branch.matches("[a-zA-Z0-9_][a-zA-Z0-9_./-]*"),"INVALID_REMOTE");
             sources.put(new Repo("cloud","REMOTE",branch,false),remote);
         }
@@ -73,12 +74,16 @@ class Repositories implements RepositorySource {
             }
         }).subscribeOn(IO).onErrorMap(e->!(e instanceof Failure),e->new Failure(400,"FETCH_FAILED"));
     }
-    /** 复制重做只检查既有受保护引用，绝不重新解析分支。 */
+    /** 云端重做先验证当前远端访问权，仍使用原始提交。 */
     Mono<String> retained(Command c,String sha){
         Repo repo=allowed(c);
         return Mono.fromCallable(()->{
             synchronized(repo){
                 Path dir=cache(c.repoId());
+                if(repo.source().equals("REMOTE")){
+                    String url=sources.get(repo);
+                    fetch(dir,url.startsWith("https:")?"https":"ssh",url,c.branch());
+                }
                 Failure.require(sha.equals(git(dir,"rev-parse","refs/keep/"+sha+"^{commit}").strip()),"BASE_UNAVAILABLE");
                 snapshot(dir,sha,c);
                 return sha;

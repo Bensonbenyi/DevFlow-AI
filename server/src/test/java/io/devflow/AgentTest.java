@@ -187,7 +187,7 @@ class AgentTest {
         ModelClient model=new FlowIT.Fakes().mockModel();
         var runner=new Runner(store,repos,new BuiltinAgentAdapter(model),org.mockito.Mockito.mock(WorkerRuntime.class));
         runner.ready=true;
-        var policy=new AccessPolicy(store);
+        var policy=new AccessPolicy(store,repos);
         var auth=policy.context(new Actor("test","tester",false,0)).getAuthentication();
         var client=org.springframework.test.web.reactive.server.WebTestClient
             .bindToController(new Api(store,repos,runner,model))

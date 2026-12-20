@@ -33,7 +33,8 @@ class AccessPolicy implements ServerSecurityContextRepository {
     static final String KEY="devflow.actor";
 
     /** 账号与任务使用同一响应式数据库。 */
-    AccessPolicy(Store store){this.store=store;}
+    AccessPolicy(Store store,Repositories repos){this.store=store;this.repos=repos;}
+    final Repositories repos;
 
     /** 首次启动在接受登录前创建管理员，后续启动不会重置密码。 */
     @Bean ApplicationRunner bootstrap(@Value("${DEVFLOW_ADMIN_PASSWORD:}") String password){
@@ -54,6 +55,7 @@ class AccessPolicy implements ServerSecurityContextRepository {
                 return exchange.getResponse().setComplete();
             }))
             .authorizeExchange(c->c.pathMatchers("/api/v1/csrf","/api/v1/login").permitAll()
+                .pathMatchers("/actuator/**").denyAll()
                 .pathMatchers("/api/v1/admin/**").hasRole("ADMIN")
                 .pathMatchers("/api/**").authenticated().anyExchange().permitAll()).build();
     }
@@ -64,9 +66,45 @@ class AccessPolicy implements ServerSecurityContextRepository {
             .switchIfEmpty(Mono.error(new Failure(401,"LOGIN_REQUIRED")));
     }
 
-    /** 在任务接口入口统一校验归属。 */
+    /** 管理员保留全局管理权，成员每次从数据库核验仓库权限。 */
+    static Mono<Boolean> permitted(Store store,Actor actor,String repo){
+        if(actor.admin())return Mono.just(true);
+        return store.db.sql("select exists(select 1 from repository_grants where user_id=:id and repo_id=:repo)")
+            .bind("id",actor.id()).bind("repo",repo).map(r->r.get(0,Boolean.class)).one();
+    }
+
+    /** 在重放和抓取之前拒绝无权请求。 */
+    static Mono<Actor> requireRepo(Store store,Actor actor,String repo){
+        return permitted(store,actor,repo).flatMap(ok->ok?Mono.just(actor):
+            store.audit("DENIED",null,null,null).then(Mono.error(new Failure(403,"FORBIDDEN"))));
+    }
+
+    /** 仅向管理员列出授权关系，避免返回仓库路径。 */
+    @GetMapping("/admin/grants")
+    Flux<Map<String,String>> grants(){
+        return store.db.sql("select user_id,repo_id from repository_grants")
+            .map(r->Map.of("user",r.get(0,String.class),"repo",r.get(1,String.class))).all();
+    }
+
+    /** 按白名单幂等增删授权，和审计记录一起提交。 */
+    @RequestMapping(value="/admin/repositories/{repo}/members/{id}",method={RequestMethod.PUT,RequestMethod.DELETE})
+    Mono<Map<String,Boolean>> grant(@PathVariable String repo,@PathVariable String id,ServerWebExchange exchange){
+        boolean add=exchange.getRequest().getMethod()==org.springframework.http.HttpMethod.PUT;
+        if(repos.sources.keySet().stream().noneMatch(r->r.repoId().equals(repo)))
+            return Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND));
+        String sql=add?"insert into repository_grants values(:id,:repo) on conflict do nothing":
+            "delete from repository_grants where user_id=:id and repo_id=:repo";
+        return store.db.sql("select username from users where id=:id and not admin for update")
+            .bind("id",id).map(r->r.get(0,String.class)).one()
+            .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND)))
+            .flatMap(name->store.db.sql(sql).bind("id",id).bind("repo",repo).then()
+                .then(store.audit((add?"GRANT:":"REVOKE:")+repo,null,null,name)))
+            .thenReturn(Map.of("granted",add)).as(store.tx::transactional);
+    }
+
+    /** 同时校验任务归属与当前仓库权限。 */
     static Mono<Job> authorized(Store store,long id){
-        return current().flatMap(a->store.get(id).flatMap(j->a.owns(j)?Mono.just(j):
+        return current().flatMap(a->store.get(id).flatMap(j->a.owns(j)?requireRepo(store,a,j.input().repoId()).thenReturn(j):
             store.audit(a.username(),"DENIED",id,null,null,"FORBIDDEN").then(Mono.error(new Failure(403,"FORBIDDEN")))));
     }
 
@@ -98,10 +136,10 @@ class AccessPolicy implements ServerSecurityContextRepository {
     }
 
     /** 长连接独立检查退出和停用，避免空闲流持有旧权限。 */
-    static Mono<Long> revoked(Store store,WebSession session,Actor actor){
+    static Mono<Long> revoked(Store store,WebSession session,Actor actor,String repo){
         return Flux.interval(Duration.ofMillis(300)).onBackpressureDrop()
             .concatMap(n->session.isExpired()||!actor.equals(session.getAttribute(KEY))?
-                Mono.just(n):valid(store,actor).filter(ok->!ok).map(ignored->n),1).next();
+                Mono.just(n):valid(store,actor).flatMap(ok->ok?permitted(store,actor,repo):Mono.just(false)).filter(ok->!ok).map(ignored->n),1).next();
     }
 
     /** 将 Spring 生成的请求令牌交给同源页面。 */

@@ -36,6 +36,8 @@ class FlowIT {
         final Sinks.One<Void> allowEdit=Sinks.one(),second=Sinks.one(),third=Sinks.one();
         final AtomicInteger aborted=new AtomicInteger();
         volatile boolean pause;
+        // 只有测试远端使用这些随机占位凭据，模拟服务端撤销与客户端换钥。
+        volatile String expected=UUID.randomUUID().toString(),provided=expected;
         final AtomicInteger starts=new AtomicInteger();
         /** 暂停自动领取，便于在真实数据库独立验证领取事务回滚。 */
         @Bean @Primary Store controlled(org.springframework.r2dbc.core.DatabaseClient db,
@@ -50,6 +52,7 @@ class FlowIT {
             return new Repositories("target/fixture","https://example.invalid/demo.git","main"){
                 /** 仅在测试中改用本地文件协议。 */
                 @Override void fetch(Path dir,String protocol,String url,String branch)throws Exception{
+                    if(protocol.equals("https")&&!expected.equals(provided))throw new java.io.IOException("denied");
                     if(protocol.equals("https"))super.fetch(dir,"file",root.resolve("remote.git").toString(),branch);
                     else super.fetch(dir,protocol,url,branch);
                 }
@@ -311,8 +314,57 @@ class FlowIT {
     /** 通过管理接口开户，测试口令随机生成且不进入仓库。 */
     LoginSession member(WebTestClient admin,String origin,String name,String password){
         admin.post().uri("/api/v1/admin/users").bodyValue(new AccessPolicy.Credentials(name,password))
-            .exchange().expectStatus().isOk();
-        return LoginSession.login(origin,name,password);
+            .exchange().expectStatus().isOk().expectBody().consumeWith(result->assertNotNull(result.getResponseBody()));
+        var session=LoginSession.login(origin,name,password);
+        session.client().get().uri("/api/v1/options").exchange().expectStatus().isOk()
+            .expectBody().jsonPath("$.repositories").isEmpty();
+        admin.put().uri("/api/v1/admin/repositories/greeting-demo/members/"+session.id()).exchange().expectStatus().isOk().expectBody().consumeWith(result->assertNotNull(result.getResponseBody()));
+        return session;
+    }
+
+    /** 运行中撤权后关闭订阅，旧会话、重放和重做均不能访问，其他成员仍有权。 */
+    @Test void revokeRepository()throws Exception{
+        String origin="http://127.0.0.1:"+port;
+        var admin=LoginSession.admin(origin).client();
+        String suffix=UUID.randomUUID().toString().substring(0,10);
+        var a=member(admin,origin,"a"+suffix,UUID.randomUUID().toString());
+        var other=member(admin,origin,"b"+suffix,UUID.randomUUID().toString());
+        var b=other.client();
+        String grant="/api/v1/admin/repositories/greeting-demo/members/"+a.id();
+        b.delete().uri(grant).exchange().expectStatus().isForbidden().expectBody().returnResult();
+        fakes.pause=true;
+        var c=command("revoke").validate();
+        var job=store.create(c,"LOCAL","a".repeat(40),a.id()).block().job();
+        var running=new Store(store.db,store.tx).claim().block();
+        try{
+            assertEquals(job.id(),running.id());
+            String url="/api/v1/tasks/"+job.id();
+            var stream=a.client().get().uri(url+"/events").exchange().expectStatus().isOk()
+                .returnResult(Event.class).getResponseBody().collectList().toFuture();
+            admin.delete().uri(grant).exchange().expectStatus().isOk().expectBody().consumeWith(result->assertNotNull(result.getResponseBody()));
+            assertFalse(stream.get(3,java.util.concurrent.TimeUnit.SECONDS).isEmpty());
+            for(String path:List.of("","/diff","/diff?format=json","/diff?download=true","/events"))
+                a.client().get().uri(url+path).exchange().expectStatus().isForbidden().expectBody().returnResult();
+            for(String path:List.of("/cancel","/review"))
+                a.client().post().uri(url+path).bodyValue(new Api.Review("ACCEPT","")).exchange().expectStatus().isForbidden().expectBody().returnResult();
+            var redo=new Command(UUID.randomUUID().toString(),"greeting-demo","main","Greeting.java",
+                "redo","checks","builtin","redo","file",""+job.id());
+            for(var input:List.of(c,redo,command("new")))
+                a.client().post().uri("/api/v1/tasks").bodyValue(input).exchange().expectStatus().isForbidden().expectBody().returnResult();
+            a.client().get().uri("/api/v1/tasks").exchange().expectStatus().isOk().expectBody().jsonPath("$.total").isEqualTo(0);
+            // 模拟抓取已经完成但尚未进入入队事务，撤权后不能写入。
+            var late=command("late").validate();
+            StepVerifier.create(api.enqueue(late,repos.allowed(late),job.sha(),new Actor(a.id(),"a"+suffix,false,0)))
+                .expectErrorMessage("FORBIDDEN").verify();
+            StepVerifier.create(store.replay(late,a.id())).verifyComplete();
+            var own=store.create(command("other").validate(),"LOCAL",job.sha(),other.id()).block().job();
+            b.get().uri("/api/v1/tasks/"+own.id()).exchange().expectStatus().isOk().expectBody().consumeWith(result->assertNotNull(result.getResponseBody()));
+            b.post().uri("/api/v1/tasks/"+own.id()+"/cancel").exchange().expectStatus().isOk().expectBody().consumeWith(result->assertNotNull(result.getResponseBody()));
+            b.get().uri("/api/v1/options").exchange().expectStatus().isOk().expectBody().jsonPath("$.repositories[0].repoId").isEqualTo("greeting-demo");
+        }finally{
+            store.settle(running,null,"INTERRUPTED").block();
+            fakes.pause=false;
+        }
     }
 
     /** 三个真实会话覆盖摘要脱敏、跨账号拒绝、撤销长连接与恢复后重新登录。 */
@@ -323,11 +375,11 @@ class FlowIT {
         var a=member(admin,origin,"a"+suffix,password);
         var b=member(admin,origin,"b"+suffix,password).client();
         var anonymous=WebTestClient.bindToServer().baseUrl(origin).defaultHeader("Origin",origin).build();
-        anonymous.get().uri("/api/v1/tasks").exchange().expectStatus().isUnauthorized();
-        b.get().uri("/api/v1/admin/users").exchange().expectStatus().isForbidden();
+        anonymous.get().uri("/api/v1/tasks").exchange().expectStatus().isUnauthorized().expectBody().returnResult();
+        b.get().uri("/api/v1/admin/users").exchange().expectStatus().isForbidden().expectBody().returnResult();
         var legacy=streamJob("legacy");
         try{
-            b.get().uri("/api/v1/tasks/"+legacy.id()).exchange().expectStatus().isForbidden();
+            b.get().uri("/api/v1/tasks/"+legacy.id()).exchange().expectStatus().isForbidden().expectBody().returnResult();
             var job=store.create(command("private-title").validate(),"LOCAL","b".repeat(40),a.id()).block().job();
             String url="/api/v1/tasks/"+job.id();
             var queue=b.get().uri("/api/v1/tasks?view=team").exchange().expectStatus().isOk()
@@ -335,28 +387,28 @@ class FlowIT {
             assertFalse(queue.contains("private-title"));
             assertTrue(queue.contains("a"+suffix));
             for(String path:List.of("","/diff","/diff?format=json","/diff?download=true","/events"))
-                b.get().uri(url+path).exchange().expectStatus().isForbidden();
+                b.get().uri(url+path).exchange().expectStatus().isForbidden().expectBody().returnResult();
             for(String path:List.of("/cancel","/review"))
-                b.post().uri(url+path).bodyValue(new Api.Review("ACCEPT","")).exchange().expectStatus().isForbidden();
-            anonymous.post().uri(url+"/cancel").cookie("SESSION",a.cookie()).exchange().expectStatus().isForbidden();
+                b.post().uri(url+path).bodyValue(new Api.Review("ACCEPT","")).exchange().expectStatus().isForbidden().expectBody().returnResult();
+            anonymous.post().uri(url+"/cancel").cookie("SESSION",a.cookie()).exchange().expectStatus().isForbidden().expectBody().returnResult();
             var stream=a.client().get().uri(url+"/events").exchange().expectStatus().isOk()
                 .returnResult(Event.class).getResponseBody().collectList().toFuture();
             String user="/api/v1/admin/users/"+a.id();
-            admin.patch().uri(user).bodyValue(new AccessPolicy.Toggle(false)).exchange().expectStatus().isOk();
+            admin.patch().uri(user).bodyValue(new AccessPolicy.Toggle(false)).exchange().expectStatus().isOk().expectBody().returnResult();
             assertEquals(1,stream.get(3,java.util.concurrent.TimeUnit.SECONDS).size());
-            a.client().get().uri(url).exchange().expectStatus().isUnauthorized();
-            admin.post().uri(url+"/cancel").exchange().expectStatus().isOk();
+            a.client().get().uri(url).exchange().expectStatus().isUnauthorized().expectBody().returnResult();
+            admin.post().uri(url+"/cancel").exchange().expectStatus().isOk().expectBody().returnResult();
             var redo=new Command(UUID.randomUUID().toString(),"greeting-demo","main","Greeting.java",
                 "redo","checks","builtin","redo","file",""+job.id());
-            b.post().uri("/api/v1/tasks").bodyValue(redo).exchange().expectStatus().isForbidden();
-            b.get().uri("/api/v1/admin/audits").exchange().expectStatus().isForbidden();
+            b.post().uri("/api/v1/tasks").bodyValue(redo).exchange().expectStatus().isForbidden().expectBody().returnResult();
+            b.get().uri("/api/v1/admin/audits").exchange().expectStatus().isForbidden().expectBody().returnResult();
             admin.post().uri("/api/v1/tasks").bodyValue(redo).exchange().expectStatus().isEqualTo(409)
                 .expectBody().jsonPath("$.code").isEqualTo("BASE_UNAVAILABLE");
             admin.get().uri("/api/v1/admin/audits?taskId="+job.id()+"&actor=admin").exchange().expectStatus().isOk()
                 .expectBody().jsonPath("$[0].action").isEqualTo("CANCEL");
-            admin.patch().uri(user).bodyValue(new AccessPolicy.Toggle(true)).exchange().expectStatus().isOk();
-            a.client().get().uri(url).exchange().expectStatus().isUnauthorized();
-            LoginSession.login(origin,"a"+suffix,password).client().get().uri(url).exchange().expectStatus().isOk();
+            admin.patch().uri(user).bodyValue(new AccessPolicy.Toggle(true)).exchange().expectStatus().isOk().expectBody().returnResult();
+            a.client().get().uri(url).exchange().expectStatus().isUnauthorized().expectBody().returnResult();
+            LoginSession.login(origin,"a"+suffix,password).client().get().uri(url).exchange().expectStatus().isOk().expectBody().returnResult();
         }finally{
             store.settle(legacy,null,"INTERRUPTED").block();
             fakes.pause=false;
@@ -595,7 +647,7 @@ class FlowIT {
                 store.settle(job,patch,null).block();
                 client.get().uri("/"+job.id()).exchange().expectStatus().isOk().expectBody()
                     .jsonPath("$.reason").isEqualTo("DIFF_BLOCKED").jsonPath("$.actions[0]").isEqualTo("redo").jsonPath("$.actions[1]").doesNotExist();
-                client.get().uri("/"+job.id()+"/diff?download=true").exchange().expectStatus().isNotFound();
+                client.get().uri("/"+job.id()+"/diff?download=true").exchange().expectStatus().isNotFound().expectBody().returnResult();
             }
         }finally{fakes.pause=false;}
     }
@@ -751,6 +803,19 @@ class FlowIT {
         // 原分支已指向 B，成员重做仍然使用 A，且管理员和创建人的冲突决定只能成功一份。
         var retry=new Command(UUID.randomUUID().toString(),"cloud","main","Greeting.java","retry","4 checks",
             "builtin","retry","file",""+rejected);
+        // 远端已预热，旧凭据必须同时阻止新建、重做，不能从缓存入队。
+        String oldKey=fakes.provided;
+        fakes.expected=UUID.randomUUID().toString();
+        var denied=new Command(UUID.randomUUID().toString(),"cloud","main","Greeting.java","deny","checks","builtin");
+        try{
+            post("",denied).expectStatus().isBadRequest().expectBody().jsonPath("$.code").isEqualTo("FETCH_FAILED");
+            post("",retry).expectStatus().isEqualTo(409).expectBody().jsonPath("$.code").isEqualTo("BASE_UNAVAILABLE");
+            StepVerifier.create(store.replay(denied,LoginSession.admin(origin).id())).verifyComplete();
+            StepVerifier.create(store.replay(retry,LoginSession.admin(origin).id())).verifyComplete();
+            assertEquals(sha,repos.resolve(command("local")).block());
+        }finally{
+            fakes.provided=fakes.expected;
+        }
         var session=member(web,origin,"r"+UUID.randomUUID().toString().substring(0,8),UUID.randomUUID().toString());
         var source=store.create(command("source").validate(),"LOCAL",sha,session.id()).block().job();
         assertEquals("PENDING_REVIEW",waitFor(source.id()).status());
@@ -764,9 +829,14 @@ class FlowIT {
         long again=create(retry);
         assertEquals(sha,waitFor(again).sha());
         assertEquals(diff,store.diff(again).block());
+        String evidence=store.diff(again).block()+store.events(again,0).collectList().block()
+            +web.get().uri("/api/v1/admin/audits?taskId="+again).exchange().expectStatus().isOk()
+                .expectBody(String.class).returnResult().getResponseBody();
+        for(String key:List.of(oldKey,fakes.provided,"fixtureI05Credential"))
+            assertFalse(evidence.contains(key)||logs.getAll().contains(key));
         assertEquals("REJECTED",store.get(rejected).block().status());
         post("",retry).expectStatus().isOk().expectBody().jsonPath("$.id").isEqualTo(""+again);
-        web.get().uri("/api/v1/tasks/"+again+"/diff?download=true").exchange().expectStatus().isOk();
+        web.get().uri("/api/v1/tasks/"+again+"/diff?download=true").exchange().expectStatus().isOk().expectBody().returnResult();
         web.get().uri("/api/v1/admin/audits?taskId="+again).exchange().expectStatus().isOk()
             .expectBody().jsonPath("$[0].action").isEqualTo("DOWNLOAD")
             .jsonPath("$[1].action").isEqualTo("REDO").jsonPath("$[1].sourceId").isEqualTo(""+rejected);

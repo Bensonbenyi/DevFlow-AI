@@ -68,6 +68,7 @@ class IsolationIT {
                 test -d $HOME
                 test ! -S /var/run/docker.sock
                 test x$DB_PASSWORD$ZHIPU_API_KEY$DEVFLOW_SSH_KEY$GIT_ASKPASS = x
+                test x$DEVFLOW_TLS_PASSWORD$DEVFLOW_ADMIN_PASSWORD$DEVFLOW_SSH_PASSWORD$DEVFLOW_ASKPASS = x
                 test $(ls /sys/class/net) = lo
                 if (echo > /dev/tcp/127.0.0.1/55437) 2>/dev/null; then exit 1; fi
                 touch $HOME/marker

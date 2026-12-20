@@ -24,8 +24,10 @@ class Api {
     /** 仅暴露允许用户选择和查看的配置。 */
     @GetMapping("/options")
     Mono<Map<String,Object>> options(){
-        return AccessPolicy.current().map(a->Map.of("v",1,"user",a.username(),"admin",a.admin(),"repositories",repos.sources.keySet(),
-            "agent","builtin","model",GlmClient.MODEL,"thinking",true,"configured",model.ready()));
+        return AccessPolicy.current().flatMap(a->Flux.fromIterable(repos.sources.keySet())
+            .filterWhen(repo->AccessPolicy.permitted(store,a,repo.repoId())).collectList()
+            .map(visible->Map.<String,Object>of("v",1,"user",a.username(),"admin",a.admin(),"repositories",visible,
+            "agent","builtin","model",GlmClient.MODEL,"thinking",true,"configured",model.ready())));
     }
 
     record View(String id,String creator,String source,String sha,Command input,String status,String phase,
@@ -52,8 +54,9 @@ class Api {
     @PostMapping("/tasks")
     Mono<ResponseEntity<View>> create(@RequestBody Command input){
         Command c=input.validate();
-        return AccessPolicy.current().flatMap(a->store.replay(c,a.id()).switchIfEmpty(Mono.defer(()->{
-            Repo repo=repos.allowed(c);
+        Repo repo=repos.allowed(c);
+        return AccessPolicy.current().flatMap(actor->AccessPolicy.requireRepo(store,actor,c.repoId()))
+            .flatMap(a->store.replay(c,a.id()).switchIfEmpty(Mono.defer(()->{
             if(!runner.ready) return Mono.error(new Failure(503,"RECOVERING"));
             if(!model.ready()) return Mono.error(new Failure(503,"KEY_REQUIRED"));
             if(c.sourceTaskId()!=null)return AccessPolicy.authorized(store,Long.parseLong(c.sourceTaskId()))
@@ -64,34 +67,60 @@ class Api {
                     Failure.require(!c.requestId().equals(original.requestId())&&original.repoId().equals(c.repoId())
                         &&old.source().equals(repo.source())&&original.branch().equals(c.branch())
                         &&Objects.equals(original.file(),c.file())&&original.scope().equals(c.scope()),"INVALID_SOURCE");
-                    return repos.retained(c,old.sha()).flatMap(sha->store.create(c,repo.source(),sha,a.id()));
+                    return repos.retained(c,old.sha()).flatMap(sha->enqueue(c,repo,sha,a));
                 });
-            return repos.resolve(c).flatMap(sha->store.create(c,repo.source(),sha,a.id()));
+            return repos.resolve(c).flatMap(sha->enqueue(c,repo,sha,a));
         }))).map(result->ResponseEntity.status(result.fresh()?201:200).body(new View(result.job())));
     }
+    /** Git 抓取完成后复查仓库权限再入队。 */
+    Mono<Created> enqueue(Command c,Repo repo,String sha,Actor actor){
+        return guarded(actor,c.repoId(),store.create(c,repo.source(),sha,actor.id()));
+    }
+
+    /** 写入时与撤权操作锁定同一成员行，确保检查和提交之间权限不变。 */
+    <T> Mono<T> guarded(Actor actor,String repo,Mono<T> operation){
+        if(actor.admin())return operation;
+        return store.db.sql("select 1 from users where id=:id and enabled and epoch=:epoch for share")
+            .bind("id",actor.id()).bind("epoch",actor.epoch()).map(r->true).one()
+            .switchIfEmpty(Mono.error(new Failure(403,"FORBIDDEN")))
+            .then(AccessPolicy.requireRepo(store,actor,repo)).then(operation).as(store.tx::transactional);
+    }
+
     /** 按会话身份查询任务快照。 */
     @GetMapping("/tasks/{id}")
     Mono<View> detail(@PathVariable long id){return AccessPolicy.authorized(store,id).map(View::new);}
 
     /** 取消请求提交后由执行器独立完成清理。 */
     @PostMapping("/tasks/{id}/cancel")
-    Mono<View> cancel(@PathVariable long id){return AccessPolicy.authorized(store,id).flatMap(j->store.cancel(id)).map(View::new);}
+    Mono<View> cancel(@PathVariable long id){
+        return AccessPolicy.authorized(store,id).flatMap(j->AccessPolicy.current()
+            .flatMap(a->guarded(a,j.input().repoId(),store.cancel(id)))).map(View::new);
+    }
 
     /** 授权完成后才开始回放，停用账号主动结束已打开的连接。 */
     @GetMapping(value="/tasks/{id}/events",produces=MediaType.TEXT_EVENT_STREAM_VALUE)
     Flux<ServerSentEvent<Event>> stream(@PathVariable long id,org.springframework.web.server.WebSession session,
             @RequestHeader(value="Last-Event-ID",defaultValue="0") long cursor){
-        return AccessPolicy.authorized(store,id).then(AccessPolicy.current())
-            .flatMapMany(a->events(id,cursor).takeUntilOther(AccessPolicy.revoked(store,session,a)));
+        return AccessPolicy.authorized(store,id).flatMapMany(job->AccessPolicy.current()
+            .flatMapMany(a->events(id,cursor,AccessPolicy.permitted(store,a,job.input().repoId())).takeUntilOther(AccessPolicy.revoked(store,session,a,job.input().repoId()))));
     }
 
     /** 按游标分批发送已提交事件，空闲发送心跳，读到终态后关闭。 */
     Flux<ServerSentEvent<Event>> events(long id,long cursor){
+        return events(id,cursor,Mono.just(true));
+    }
+
+    /** 对每批即将发送的事件复查权限，撤权后不再发送缓存内容。 */
+    Flux<ServerSentEvent<Event>> events(long id,long cursor,Mono<Boolean> permission){
         Failure.require(cursor>=0,"INVALID_CURSOR");
         return store.get(id).flatMapMany(initial->{
             AtomicLong position=new AtomicLong(cursor),last=new AtomicLong(System.nanoTime());
             AtomicBoolean closed=new AtomicBoolean();
-            return Flux.defer(()->store.events(id,position.get()).collectList().flatMapMany(batch->{
+            return Flux.defer(()->store.events(id,position.get()).collectList().flatMapMany(batch->permission.flatMapMany(ok->{
+                if(!ok){
+                    closed.set(true);
+                    return Flux.empty();
+                }
                 if(!batch.isEmpty()){
                     last.set(System.nanoTime());
                     return Flux.fromIterable(batch).map(e->{
@@ -111,7 +140,7 @@ class Api {
                     }
                     return Mono.delay(Duration.ofMillis(500)).thenMany(Flux.<ServerSentEvent<Event>>empty());
                 });
-            })).repeat(()->!closed.get());
+            }))).repeat(()->!closed.get());
         });
     }
     /** 新客户端同时获取文件统计与补丁，保留原有纯文本下载契约。 */
@@ -132,10 +161,10 @@ class Api {
     /** 提交一次性验收决定。 */
     @PostMapping("/tasks/{id}/review")
     Mono<ResponseEntity<?>> review(@PathVariable long id,@RequestBody Review r){
-        return AccessPolicy.authorized(store,id).then(AccessPolicy.current())
-            .flatMap(a->store.review(id,r.decision(),r.comment(),a.username()))
+        return AccessPolicy.authorized(store,id).flatMap(j->AccessPolicy.current()
+            .flatMap(a->guarded(a,j.input().repoId(),store.review(id,r.decision(),r.comment(),a.username()))))
             .<ResponseEntity<?>>map(j->ResponseEntity.ok(new View(j)))
-            .onErrorResume(Failure.class,e->e.status==409?store.get(id).map(j->ResponseEntity.status(409)
+            .onErrorResume(Failure.class,e->e.status==409?AccessPolicy.authorized(store,id).map(j->ResponseEntity.status(409)
                 .body(Map.of("code","STATE_CONFLICT","message","该任务已不在待验收状态","task",new View(j)))):Mono.error(e));
     }
     /** 把内部异常转换成不含敏感细节的错误响应。 */

@@ -25,9 +25,9 @@ class Store {
         return db.sql("""
             insert into audit_logs(actor,action,task_id,source_id,target_user,result,reason)
             values(:actor,:action,:task,:source,:target,:result,:reason)
-            """).bind("actor",actor).bind("action",action).bind("task",parameter(Long.class,task))
+            """).bind("actor",redact(actor)).bind("action",action).bind("task",parameter(Long.class,task))
             .bind("source",parameter(Long.class,source==null?null:Long.valueOf(source)))
-            .bind("target",parameter(String.class,target)).bind("result",action.equals("DENIED")?"DENIED":"OK")
+            .bind("target",parameter(String.class,redact(target))).bind("result",action.equals("DENIED")?"DENIED":"OK")
             .bind("reason",parameter(String.class,reason)).then();
     }
     /** 按响应式上下文记录操作，调度器与无会话的内部操作归为 SYSTEM。 */
@@ -123,7 +123,8 @@ class Store {
                 coalesce(u.username,t.creator_id) as creator,t.agent,t.status,t.queued_at,t.started_at,t.finished_at,
                 (:admin or t.creator_id=:actor) as accessible
               from tasks t left join users u on u.id=t.creator_id
-              where (case when :view='team' then t.status in ('QUEUED','RUNNING','STOPPING') and (t.creator_id<>'local' or :admin)
+              where (:admin or exists(select 1 from repository_grants g where g.user_id=:actor and g.repo_id=t.repo_id))
+                and (case when :view='team' then t.status in ('QUEUED','RUNNING','STOPPING') and (t.creator_id<>'local' or :admin)
                           when :view='mine' then t.creator_id=:actor
                           else :admin or t.creator_id=:actor end)
                 and (:view<>'review' or t.status='PENDING_REVIEW')
@@ -156,7 +157,7 @@ class Store {
     /** 凭据只留在控制面，先处理较长的值以避免重叠部分暴露。 */
     @org.springframework.beans.factory.annotation.Autowired
     void configure(org.springframework.core.env.Environment env){
-        credentials=List.of("DEVFLOW_ADMIN_PASSWORD","ZHIPU_API_KEY","DB_PASSWORD","DB_MIG","DB_ADMIN").stream()
+        credentials=List.of("DEVFLOW_ADMIN_PASSWORD","ZHIPU_API_KEY","DB_PASSWORD","DB_MIG","DB_ADMIN","DEVFLOW_TLS_PASSWORD","server.ssl.key-store-password").stream()
             .map(env::getProperty).filter(v->v!=null&&!v.isBlank()).map(String::strip)
             .sorted(Comparator.comparingInt(String::length).reversed()).toList();
     }

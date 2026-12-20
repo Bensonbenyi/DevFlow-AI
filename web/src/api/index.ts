@@ -9,6 +9,8 @@ export type Preview={patch:string,files:FileStat[]}
 export type Task={version:number,id:string,source:string,input:Form,sha:string,status:string,reason:string|null,reviewer:string,reviewedAt:string,actions:string[],comment:string}
 export type ModelCall={step:number,outcome:string,reportedModel:string|null,totalTokens:number|null,tool:string|null,elapsedMs:number|null}
 export type Progress={call?:ModelCall|null,taskId:string,seq:number,type:string,message:string,at:string}
+/** 标记服务端拒绝访问，便于页面及时清除已撤权的内容。 */
+export class AccessDenied extends Error {}
 export const base='/api/v1'
 /** 写入前获取当前会话的新令牌，登录和退出导致的轮换不会沿用旧值。 */
 export async function api<T>(path:string,body?:unknown,method='POST'):Promise<T>{
@@ -21,7 +23,9 @@ export async function api<T>(path:string,body?:unknown,method='POST'):Promise<T>
     }
     const error=await response.json().catch(()=>({}))
     const fallback=response.status===403?'没有访问权限或会话已失效':response.status===409?'记录已存在或状态已变化':'请求失败，请检查输入'
-    throw new Error(error.message?error.message+' · '+error.code:fallback)
+    const message=error.message?error.message+' · '+error.code:fallback
+    if(response.status===403)throw new AccessDenied(message)
+    throw new Error(message)
   }
   return path.endsWith('/diff')?response.text() as Promise<T>:response.json()
 }

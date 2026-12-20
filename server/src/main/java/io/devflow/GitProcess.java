@@ -27,11 +27,16 @@ final class GitProcess {
         env.put("GIT_CONFIG_NOSYSTEM","1");
         env.put("GIT_CONFIG_GLOBAL",File.separatorChar=='\\'?"NUL":"/dev/null");
         env.put("GIT_TERMINAL_PROMPT","0");
-        if(cmd.contains("fetch")){
+        if(cmd.contains("fetch") && !cmd.contains("protocol.file.allow=always")){
             String ask=System.getenv("DEVFLOW_ASKPASS"),key=System.getenv("DEVFLOW_SSH_KEY");
-            if(ask!=null&&!ask.isBlank()) env.put("GIT_ASKPASS",ask);
+            if(cmd.contains("protocol.https.allow=always")&&ask!=null&&!ask.isBlank()) env.put("GIT_ASKPASS",ask);
             String ssh="ssh -F none -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10";
-            if(key!=null && !key.isBlank()){
+            String hosts=System.getenv("DEVFLOW_KNOWN_HOSTS");
+            if(cmd.contains("protocol.ssh.allow=always") && hosts!=null && !hosts.isBlank()){
+                Failure.require(hosts.matches("[a-zA-Z0-9_./: \\\\-]+"),"INVALID_HOSTS_PATH");
+                ssh+=" -o GlobalKnownHostsFile=none -o UserKnownHostsFile=\""+hosts.replace('\\','/')+"\"";
+            }
+            if(cmd.contains("protocol.ssh.allow=always") && key!=null && !key.isBlank()){
                 Failure.require(key.matches("[a-zA-Z0-9_./: \\\\-]+"),"INVALID_KEY_PATH");
                 ssh+=" -o IdentitiesOnly=yes -i \""+key.replace('\\','/')+"\"";
             }
