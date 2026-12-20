@@ -74,6 +74,24 @@ class SubAgentTest {
         assertFalse(agent.calling.get());
     }
 
+    /** 两种复核流程必须互斥，禁用后不提供可选角色。 */
+    @Test void exclusive(){
+        var agent=create(Mono.never());
+        assertThrows(IllegalArgumentException.class,()->new ReviewFlow(null,agent,null,true));
+        assertTrue(new ReviewFlow(null,agent,null,false).choices().isEmpty());
+    }
+
+    /** 子调用报告的用量超过剩余预算时不能继续父会话。 */
+    @Test void tokenBudget(){
+        var agent=create(Mono.just(new Action("report",Worker.JSON.createObjectNode()
+            .put("status","FINDINGS").put("note","遗漏边界"),"glm-test",5)));
+        agent.tokenLimit=6;
+        StepVerifier.create(run(agent)).expectErrorMessage("TOKEN_LIMIT").verify();
+        assertEquals(1,parent.get());
+        assertEquals(1,child.get());
+        assertEquals(0,writes.get());
+    }
+
     /** 预算已用尽时不能发起子请求。 */
     @Test void limited(){
         var agent=create(Mono.never());

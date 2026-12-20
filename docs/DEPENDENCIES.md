@@ -138,7 +138,7 @@ npm --prefix web run build
 .\mvnw.cmd -B -ntp -f server/pom.xml flyway:migrate flyway:validate
 .\mvnw.cmd -B -ntp -f server/pom.xml clean verify
 .\mvnw.cmd -B -ntp -f server/pom.xml dependency:tree "-DoutputType=json" "-DoutputFile=target/tree.json"
-node docs/baseline/check-tree.mjs I01 server/target/tree.json
+node docs/baseline/check-tree.mjs All server/target/tree.json
 ```
 
-应用中按阶段实际加入依赖，最后一行替换为当前组合名。不要把独立参考工程的产物当成应用交付。真实模型、仓库、容器和负载需要各自的验收证据。
+当前应用构建使用 All 列，Redis 会话仓库和 AMQP 适配器默认关闭。不要把独立参考工程的产物当成应用交付。真实模型、仓库、容器和负载需要各自的验收证据。

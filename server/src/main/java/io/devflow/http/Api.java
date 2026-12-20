@@ -37,7 +37,8 @@ public class Api {
         return AccessPolicy.current().flatMap(a->Flux.fromIterable(repos.sources.keySet())
             .filterWhen(repo->AccessPolicy.permitted(store,a,repo.repoId())).collectList()
             .map(visible->Map.<String,Object>of("v",1,"user",a.username(),"admin",a.admin(),"repositories",visible,
-            "agent","builtin","model",GlmClient.MODEL,"thinking",true,"configured",model.ready(),"codex",runner.codex!=null&&runner.codex.enabled())));
+            "agent","builtin","model",GlmClient.MODEL,"thinking",true,"configured",model.ready(),"codex",runner.codex!=null&&runner.codex.enabled(),
+            "reviewers",runner.reviews==null?List.of():runner.reviews.choices())));
     }
 
     public record Toggle(boolean enabled){}
@@ -88,6 +89,8 @@ public class Api {
         return AccessPolicy.current().flatMap(actor->AccessPolicy.requireRepo(store,actor,c.repoId()))
             .flatMap(a->store.replay(c,a.id()).switchIfEmpty(Mono.defer(()->{
             if(!runner.ready) return Mono.error(new Failure(503,"RECOVERING"));
+            if(c.reviewAgent()!=null&&(runner.reviews==null||!runner.reviews.choices().contains(c.reviewAgent())))
+                return Mono.error(new Failure(403,"AGENT_DISABLED"));
             if("codex".equals(c.agent())){
                 if(runner.codex==null||!runner.codex.enabled())return Mono.error(new Failure(403,"AGENT_DISABLED"));
             }else if(!model.ready()) return Mono.error(new Failure(503,"KEY_REQUIRED"));

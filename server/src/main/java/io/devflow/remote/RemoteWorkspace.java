@@ -98,7 +98,10 @@ final class RemoteWorkspace implements ExecutionWorkspace {
             if(!prepared||closed)return Mono.empty();
             return renew().then(runner.send(node,new Frame(1,key,"heartbeat",System.currentTimeMillis()+10000,0,null,false,null,null)))
                 .filter("LIVE"::equals).switchIfEmpty(Mono.error(new Failure("INTERRUPTED")));
-        },1).then().onErrorMap(e->new Failure("INTERRUPTED"));
+        },1).then().onErrorResume(error->{
+            // 回收实现容器时，已发出的心跳可能晚于停止回执，不能因此取消独立审查。
+            return closed?Mono.never():Mono.error(new Failure("INTERRUPTED"));
+        });
     }
 
     /** 远端停机没有应答时持续保留名额，重新连通后只允许清理。 */

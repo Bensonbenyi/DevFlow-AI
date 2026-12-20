@@ -1,5 +1,6 @@
 <!-- 选择任务范围并幂等提交。 -->
 <script setup lang="ts">
+import ReviewChoice from './ReviewChoice.vue'
 import {ref,watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {createTask} from '../../api/tasks'
@@ -10,7 +11,7 @@ let last='', requestId=''
 import {computed} from 'vue'
 import type {Options} from '../../api'
 const {options}=defineProps<{options:Options}>()
-const agent=ref('builtin')
+const agent=ref('builtin'),reviewAgent=ref('')
 const available=computed(()=>agent.value==='builtin'?options.configured:options.codex)
 const selection=ref(0)
 const repo=computed(()=>options.repositories[selection.value])
@@ -27,7 +28,7 @@ const criteria=ref('null、空串和纯空格返回 Hello, guest!，Alice 返回
 async function submit(){
   if(!repo.value||busy.value||!available.value||!validTitle.value)return
   const {repoId,branch}=repo.value
-  const form={agent:agent.value,title:title.value.trim(),repoId,branch,...(scope.value==='directory'?{scope:'directory'}:{file:file.value}),description:description.value,acceptanceCriteria:criteria.value}
+  const form={...(reviewAgent.value?{reviewAgent:reviewAgent.value}:{}),agent:agent.value,title:title.value.trim(),repoId,branch,...(scope.value==='directory'?{scope:'directory'}:{file:file.value}),description:description.value,acceptanceCriteria:criteria.value}
   if(last!==JSON.stringify(form)){last=JSON.stringify(form);requestId=crypto.randomUUID()}
   busy.value=true;error.value=''
   try{
@@ -49,6 +50,7 @@ async function submit(){
 <label>授权范围<select v-model="scope"><option value="file">单文件</option><option v-if="repo.directory && agent==='builtin'" value="directory">项目目录（多文件）</option></select></label>
 <p v-if="scope==='directory'" class="notice">允许模型查看和编辑整个项目目录，并可新建文件。最多 128 个基准文件，共 2 MiB。</p>
 <label v-else>文件路径<input required v-model="file" placeholder="src/Greeting.java"></label>
+<ReviewChoice v-model="reviewAgent" :reviewers="options.reviewers??[]" :scope="scope"/>
 <h2 class="divide">任务要求</h2>
 <label>任务标题（{{titleLength}} / 80）<input required v-model="title" placeholder="简述本次修改"></label>
 <label>修改说明<textarea required maxlength="4000" rows="3" v-model="description"></textarea></label>

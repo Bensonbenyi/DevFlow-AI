@@ -44,3 +44,12 @@ test('只按最终补丁的独立验证结果展示结论',()=>{
   expect(verificationText('VERIFY CHECK_FAILED round=2')).toContain('测试失败')
   expect(verificationText('VERIFY PASS round=2')).toContain('仍需人工验收')
 })
+
+/** 独立与子会话显示执行者，错误和超时均不能显示为通过。 */
+test('只读审查事件保留执行者和失败原因',()=>{
+  const event={taskId:'2',seq:8,type:'phase',message:'REVIEW_RESULT / REVIEW_FAILED',at:''}
+  expect(progressText(event)).toBe('独立审查结果 · 只读复核失败')
+  const call={step:4,tool:'independent_review',outcome:'TIMEOUT',elapsedMs:60,totalTokens:null,reportedModel:null}
+  expect(progressText({...event,type:'log',call})).toContain('独立审查 · 执行超时')
+  expect(progressText({...event,type:'log',call:{...call,tool:'sub_review',outcome:'STARTED'}})).toContain('只读子 Agent')
+})

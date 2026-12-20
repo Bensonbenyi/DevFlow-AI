@@ -6,6 +6,22 @@
 
 [五分钟体验](docs/DEMO.md) · [验收证据与限制](docs/I09-results.md) · [迭代记录](docs/iterations.md)
 
+## 可选扩展
+
+升级到 V14 后，以下功能仍默认关闭。按需在启动服务的进程中设置环境变量，配置变更前先排空任务。[演练记录](docs/iterations.md#x01--双实例会话)列出完整参数和回退流程。
+
+| 阶段 | 开启方式 | 运行边界 |
+| --- | --- | --- |
+| X01 共享会话 | `DEVFLOW_SHAREDSESSION=true` | 共享 Redis、PostgreSQL 与 Git 缓存，各实例必须有唯一 `DEVFLOW_INSTANCE`，所有实例设置相同的 `DEVFLOW_SCHEDULERID` 指向唯一调度者 |
+| X02 消息分发 | `DEVFLOW_RABBIT_ENABLED=true` | 先准备队列及独立账号。本地可设置 `DEVFLOW_RABBIT_PASSWORD` 后运行 `scripts/start-rabbit.ps1`。消息仅含任务号和代次 |
+| X03 执行节点 | `DEVFLOW_NODES_ENABLED=true` | [配置 HTTPS 服务与租约](docs/iterations.md#x03--独立执行服务)。内置任务可使用远端执行节点，Codex CLI 仍需控制面本地容器 |
+| X04 只读子 Agent | `DEVFLOW_SUBAGENT=true` | 内置 Agent 首次完成前复核一次，可把遗漏反馈给主会话 |
+| X05 独立审查 | `DEVFLOW_MULTIAGENT=true` | 新建或重做时选择审查者，固定按实现、只读审查和人工验收执行。关闭后历史意见随原补丁保留至到期 |
+
+X04 与 X05 互斥。复核使用原任务的总时限、调用和 Token 预算，额外调用可能计费。审查者会收到验收条件与候选 Diff，发送前需确认内容允许提供给所选模型。内置使用智谱，Codex 使用独立 OpenAI 凭据且仅限单文件。复核输入上限为 128 KiB，超限不会截断后给出结论。独立审查失败会显示原因，人工仍可验收已完整交付的补丁。复核不会自动合并。
+
+接口通过 `GET /api/v1/options` 返回可用的 `reviewers`。创建请求可选 `reviewAgent`，仅接受可用的 `builtin` 或 `codex`，缺省走原流程。相同请求号不能改审查者。JSON 补丁预览中的 `agentReview` 包含摘要、意见、结果与双方版本、时长、调用次数、用量。人工结论仍在任务详情中单独保存。
+
 ## 在当前 Windows 开发机使用
 
 1. 打开根目录 `.env`，把自己的密钥填到 `ZHIPU_API_KEY=` 的等号后面。不要加引号或空格，不要将密钥发到聊天或写入示例文件。系统进程环境中已有同名变量时，非空文件值优先。留空仍可查看工作台和历史，内置 Agent 提交按钮停用。
@@ -28,19 +44,20 @@
 .\scripts\restart.ps1
 ```
 
-- setup 首次创建 `.env`、随机本机数据库密码文件 `.local/db.env` 和独立示例仓库，初始化 PostgreSQL 17.12。Compose 端口仅映射到 127.0.0.1 的 55437。Flyway 用 flow_migrate 分别迁移 devflow 和 devflow_test，程序只用 flow_app。再次执行不会重建数据。已有卷必须保留配套的 db.env。升级已有 V1～V7 数据库时，先确认无任务执行，执行 setup 迁移到 V8，再启动新版 JAR。
+- setup 首次创建 `.env`、随机本机数据库密码文件 `.local/db.env` 和独立示例仓库，初始化 PostgreSQL 17.12。Compose 端口仅映射到 127.0.0.1 的 55437。Flyway 用 flow_migrate 分别迁移 devflow 和 devflow_test，程序只用 flow_app。再次执行不会重建数据。已有卷必须保留配套的 db.env。升级已有数据库时，先确认无任务执行，执行 setup 迁移到 V14，再启动新版 JAR。
 - verify 执行 `npm ci`、`npm run typecheck`、`npm test`、`npm run build`，再执行 Maven clean verify 和依赖树比对。常规集成测试在 devflow_test 写入合成任务，使用本地裸仓库和模拟模型。不要让其他测试实例同时占用该库。
 - 可选 Chrome 验收需要已安装的 Chrome。运行 `npm.cmd install --prefix .local/i05 playwright-core@1.66.1 --no-save`，再执行 `$env:I05_BROWSER="1"; .\scripts\verify.ps1`。浏览器通过本机测试代理断网 10 秒，校验原生重连、刷新、验收同步和纯文本日志。完成后使用 `Remove-Item Env:I05_BROWSER` 关闭此选项。
+- 远端负载可另运行 `scripts/verify-node-load.ps1`。需要已构建的 JAR、Worker 镜像和上述 Chrome 环境。脚本使用单独的临时库、执行节点 JVM 和替身模型，连续三分钟测试列表与 SSE，最后核验独立审查记录。
 - 默认回归包含迁移验收，也可在 setup 后单独运行 `.\scripts\verify-migration.ps1`。脚本为每次运行新建两个随机后缀的临时库，一个从空库安装，另一个先迁移到 V2 并写入已验收的远端任务、事件和补丁，再升级到最新版。MigrationIT 重启服务并验证管理员旧链接与同名成员隔离，脚本比对历史数据后清理临时库。用 `.\scripts\verify-restart.ps1` 可在另一个临时库验证启动恢复。使用真实 I01 副本的[手工步骤](docs/iterations.md#i02-results)仍可单独运行。
-- 需要前台调试时可单独使用 `.\scripts\start.ps1`，用 Ctrl+C 停止。只允许一个服务实例连接同一业务库。开发时另起 `cd web; npm.cmd run dev`，通过 Vite 代理访问后端。发布包已包含静态页面，无需 Node 服务。
+- 需要前台调试时可单独使用 `.\scripts\start.ps1`，用 Ctrl+C 停止。默认只运行一个实例，X01 共享部署只允许一个调度者。开发时另起 `cd web; npm.cmd run dev`，通过 Vite 代理访问后端。发布包已包含静态页面，无需 Node 服务。
 - 单机预算按 2 核、4 GB、40 GB SSD 设计。脚本启用 2 个 JVM 可见 CPU、128–512 MiB 堆，R2DBC 连接数 1–4，PostgreSQL 限额 512 MiB、共享缓冲 128 MB。构建与演示分开。不要对公网开放，仅允许回环同源访问。
 - 私有数据目录 `.local` 包含 Git 缓存、应用运行副本、日志和示例库，勿提交。备份时同时保留数据库与缓存，避免固定提交丢失。升级前 local 任务仅管理员可见。停用再启用后需重新登录，旧会话不会恢复。
 
 ### 单任务执行镜像
 
 - `.\scripts\verify.ps1` 自动调用 `.\scripts\build-worker.ps1`。后者也可单独重建本地 `devflow-worker:i04`，需要连接 Microsoft 镜像仓库、Ubuntu 软件源和 Git 源码镜像。首次构建会校验 Git 2.56.1 源码摘要。部署时将镜像和同次构建的 JAR 配套使用。构建和运行默认读取 `application.properties` 中的 `devflow.worker.image`，支持用 `DEVFLOW_WORKER_IMAGE` 指定其他本地标签。控制面启动时检查 Docker 和镜像，并固定解析出的镜像 ID。重建镜像后请在任务排空时重启控制面。
-- 控制面需要使用 Docker CLI，运行前确认 `docker version` 能连接 Linux 引擎。容器禁网、无宿主目录挂载，仅在内存文件系统中处理固定提交的授权文件。任务结束后先确认容器已删除，再释放名额。引擎不可用时恢复原 Docker 上下文，控制面会重试清理。
-- 用 `docker ps -a --filter label=devflow.instance=local` 查询当前实例。多个独立数据库共用引擎时给每套服务设置唯一、重启后不变的 `DEVFLOW_INSTANCE`，限 1～40 位小写字母、数字或连字符。同一业务库只运行一个控制面。实例名非法或镜像不可用时应用启动失败，日志分别提示 `INVALID_INSTANCE` 或 `WORKER_IMAGE_UNAVAILABLE`。
+- 本机执行时控制面需要使用 Docker CLI，运行前确认 `docker version` 能连接 Linux 引擎。容器禁网、无宿主目录挂载，仅在内存文件系统中处理固定提交的授权文件。任务结束后先确认容器已删除，再释放名额。引擎不可用时恢复原 Docker 上下文，控制面会重试清理。
+- 用 `docker ps -a --filter label=devflow.instance=local` 查询当前实例。多个独立数据库共用引擎时给每套服务设置唯一、重启后不变的 `DEVFLOW_INSTANCE`，限 1～40 位小写字母、数字或连字符。同一业务库仅配置一个负责领取和恢复的实例。实例名非法或镜像不可用时应用启动失败，日志分别提示 `INVALID_INSTANCE` 或 `WORKER_IMAGE_UNAVAILABLE`。
 - 超时后并行清理容器和写入停止状态。数据库暂时不可用时每两秒重试，持续重试每分钟记录一次。若日志提示结算中止，请核对数据库名额和任务代次，修复异常后重启恢复。不要手工释放仍有容器的名额。
 - 默认回归只使用本地仓库和替身模型。真实 GitHub 临时分支测试会修改远端引用，单独启用的命令与范围见 [I03 验收](docs/iterations.md#i03-results)。
 

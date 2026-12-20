@@ -1,5 +1,6 @@
 <!-- 订阅任务、验收补丁和复制重做。 -->
 <script setup lang="ts">
+import ReviewChoice from './ReviewChoice.vue'
 import {ref,watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {createTask} from '../../api/tasks'
@@ -57,12 +58,14 @@ watch(()=>task.value?.status==='PENDING_REVIEW'?task.value.id:undefined,(id,_,cl
   cleanup(()=>clearInterval(timer))
 })
 
-const props=defineProps<{codex:boolean}>()
+const props=defineProps<{codex:boolean,reviewers:string[]}>()
+const redoReviewer=ref('')
 const redoAgent=ref('builtin')
 const redoOpen=ref(false),redoDescription=ref(''),redoCriteria=ref('')
 watch(()=>route.params.id,onTaskChange,{immediate:true})
 /** 复制输入字段，保留基准和授权范围，不复制模型会话。 */
 function prepareRedo(original:Task){
+  redoReviewer.value=''
   redoAgent.value=props.codex?original.input.agent:'builtin'
   redoDescription.value=original.input.description
   redoCriteria.value=original.input.acceptanceCriteria
@@ -71,7 +74,7 @@ function prepareRedo(original:Task){
 /** 同一份重做表单遇到网络异常时沿用本次新请求号。 */
 async function redo(original:Task){
   if(busy.value)return
-  const form={...original.input,agent:redoAgent.value,sourceTaskId:original.id,description:redoDescription.value,acceptanceCriteria:redoCriteria.value}
+  const form={...original.input,reviewAgent:redoReviewer.value||undefined,agent:redoAgent.value,sourceTaskId:original.id,description:redoDescription.value,acceptanceCriteria:redoCriteria.value}
   if(last!==JSON.stringify(form)){last=JSON.stringify(form);requestId=crypto.randomUUID()}
   busy.value=true;error.value=''
   try{
@@ -114,12 +117,22 @@ async function review(decision:string){
 <h2>沿用原提交重做</h2><p>从上方 SHA 重新开始，保留原任务和补丁。不会带入原对话。</p>
 <label v-if="props.codex && task.input.scope==='file'">重做 Agent<select v-model="redoAgent"><option value="builtin">内置</option><option value="codex">Codex CLI</option></select></label>
 <p v-else>重做 Agent　内置</p>
+<ReviewChoice v-model="redoReviewer" :reviewers="props.reviewers" :scope="task.input.scope"/>
 <label>修改说明<textarea required maxlength="4000" rows="4" v-model="redoDescription"></textarea></label>
 <label>验收条件<textarea required maxlength="1000" rows="3" v-model="redoCriteria"></textarea></label>
 <div class="actions"><button type="button" class="light" @click="redoOpen=false">收起</button><button :disabled="busy">提交重做</button></div>
 </form></section>
 <section class="panel"><h2>执行记录 {{reconnecting?'· 正在重连':''}}</h2>
 <div v-for="e in entries" :key="e.seq" class="entry"><time>{{new Date(e.at).toLocaleTimeString()}}</time>{{progressText(e)}}</div></section>
+<section v-if="diff?.agentReview" class="panel">
+<h2>独立审查 · {{describe(diff.agentReview.status)}}</h2>
+<p :class="{notice:diff.agentReview.status!=='CLEAR'}">{{diff.agentReview.note}}</p>
+<p v-for="(usage,index) in [diff.agentReview.implementation,diff.agentReview.review]" :key="index">
+{{index?'审查':'实现'}}　{{usage.version}} · {{usage.elapsedMs}} ms · {{usage.calls}} 次调用 · {{usage.tokens==null?'用量未知':usage.tokens+' tokens'}}
+</p>
+<code>补丁 SHA-256　{{diff.agentReview.digest}}</code>
+<p>审查意见供人工验收参考。</p>
+</section>
 <section v-if="diff" class="panel"><div class="top"><h2>文件变更</h2><a :href="base+'/tasks/'+task.id+'/diff?download=true'">下载补丁 ↓</a></div>
 <p class="notice">{{verificationText(diff.verification)}}</p>
 <FileDiff :preview="diff"/>

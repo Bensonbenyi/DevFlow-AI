@@ -133,8 +133,18 @@ public class BuiltinAgentAdapter implements AgentAdapter {
                 });
         }));
     }
+    /** 只给独立审查模型一次报告机会。 */
+    public Mono<Action> review(String criteria,String patch,io.devflow.worker.ContainerSession ignored){
+        return model.review(criteria,patch).next("");
+    }
+
     /** 在独立会话中只请求一次报告，主任务与复核共用调用名额、预算和时限。 */
     Mono<Finding> inspect(String criteria,String patch,Budget budget,Function<ModelCall,Mono<Void>> events,String role){
+        return inspect(patch,budget,events,role,ignored->review(criteria,patch,null));
+    }
+
+    /** 固定编排和子会话共享相同的响应验证及并发控制。 */
+    Mono<Finding> inspect(String patch,Budget budget,Function<ModelCall,Mono<Void>> events,String role,Session reviewer){
         int step=budget.lastStep+1;
         budget.remaining(step);
         Failure.require(!patch.isBlank()&&patch.getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=131072,"REVIEW_FAILED");
@@ -143,7 +153,7 @@ public class BuiltinAgentAdapter implements AgentAdapter {
         return events.apply(new ModelCall(step,"STARTED",null,null,role,null)).then(Mono.defer(()->{
             long start=System.nanoTime();
             var reply=new java.util.concurrent.atomic.AtomicReference<Action>();
-            return request(ignored->model.review(criteria,patch).next(""),"",budget,step)
+            return request(reviewer,"",budget,step)
                 .switchIfEmpty(Mono.error(new Failure("REVIEW_FAILED")))
                 .doOnNext(action->{reply.set(action);budget.record(action.tokens());})
                 .map(action->{

@@ -31,6 +31,8 @@ public class Runner implements ExecutionRunner {
     public final WorkerRuntime runtime;
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     public RabbitDispatch rabbit;
+    @org.springframework.beans.factory.annotation.Autowired
+    public io.devflow.agent.ReviewFlow reviews;
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     public io.devflow.remote.RemoteRunner remote;
     public volatile boolean ready;
@@ -113,15 +115,23 @@ public class Runner implements ExecutionRunner {
             }catch(Exception e){throw new Failure("CLEANUP_FAILED");}
         }).subscribeOn(IO).retryWhen(Retry.fixedDelay(Long.MAX_VALUE,Duration.ofSeconds(2)));
     }
-    public record Result(String patch,String error){}
+    public record Result(String patch,String error,io.devflow.agent.ReviewReport review){
+        /** 未编排的任务及失败结果没有独立审查意见。 */
+        public Result(String patch,String error){this(patch,error,null);}
+    }
     /** 按剩余总时限准备、编辑和检查文件，清理成功后才发布。 */
     public Mono<Void> run(Job j){
+        if(j.input().reviewAgent()!=null&&!reviews.choices().contains(j.input().reviewAgent()))
+            return finish(j,new Result(null,"AGENT_DISABLED"),Mono.empty());
         if(remote!=null&&"builtin".equals(j.input().agent()))return remote.run(j);
         return execute(j,new ContainerSession(runtime,j.id(),j.attempt()));
     }
     /** 控制面保留模型、取消、校验及唯一发布路径，工作区可由远端代理提供。 */
     public Mono<Void> execute(Job j,ExecutionWorkspace workspace){
         LOG.info("任务领取 task={} attempt={} stage=PREPARE",j.id(),j.attempt());
+        var isolated="codex".equals(j.input().reviewAgent())?new ContainerSession(runtime,j.id(),j.attempt()):null;
+        Mono<Void> release=workspace.cleanup().cache();
+        Mono<Void> cleanup=isolated==null?release:release.then(isolated.cleanup());
         Duration remaining=Duration.between(Instant.now(),j.startedAt().plusSeconds(timeoutSeconds));
         Mono<Result> execution=Mono.fromCallable(()->{
             if(j.input().directory())repos.allowed(j.input());
@@ -137,7 +147,9 @@ public class Runner implements ExecutionRunner {
                             call->store.event(j,"log","Codex CLI 0.179.0 / "+call.outcome(),call)));
                     default -> Mono.error(new Failure("UNKNOWN_AGENT"));
                 }))
-                .flatMap(result->collect(j,workspace,files,result,1)));
+                .flatMap(result->collect(j,workspace,files,result,1)))
+            .flatMap(candidate->j.input().reviewAgent()==null?Mono.just(candidate):
+                reviews.run(j,candidate.patch(),release,isolated).map(report->new Result(candidate.patch(),null,report)));
         // 以已提交的停止记录为信号，同时取消模型订阅和后续工具调用。
         Mono<Result> canceled=reactor.core.publisher.Flux.interval(Duration.ZERO,Duration.ofMillis(200))
             .onBackpressureDrop().concatMap(t->store.get(j.id()),1)
@@ -145,8 +157,8 @@ public class Runner implements ExecutionRunner {
             .next().map(active->new Result(null,active.reason()));
         return Mono.firstWithSignal(canceled,workspace.watch().then(Mono.<Result>never()),(remaining.isNegative()?Mono.<Result>error(new Failure("TIMEOUT")):execution.timeout(remaining)))
             .onErrorResume(e->Mono.just(new Result(null,e instanceof Failure?e.getMessage():e instanceof TimeoutException?"TIMEOUT":"AGENT_FAILED")))
-            .flatMap(result->finish(j,result,workspace.cleanup()))
-            .doOnCancel(()->workspace.cleanup().subscribe());
+            .flatMap(result->finish(j,result,cleanup))
+            .doOnCancel(()->cleanup.subscribe());
     }
 
     @org.springframework.beans.factory.annotation.Value("${devflow.verify.greeting:false}")
@@ -218,7 +230,7 @@ public class Runner implements ExecutionRunner {
 
     /** 保存产物失败后只结算失败原因。已失去名额时结束，有状态冲突时禁止覆盖。 */
     private Mono<Void> settle(Job j,Result result){
-        return Mono.defer(()->store.settle(j,result.patch(),result.error())).onErrorResume(error->{
+        return Mono.defer(()->result.review()==null?store.settle(j,result.patch(),result.error()):store.settle(j,result.patch(),result.error(),result.review())).onErrorResume(error->{
             LOG.warn("结算待核对 task={} attempt={} type={}",j.id(),j.attempt(),category(error));
             return Mono.defer(()->owner(j)).flatMap(active->{
                 // 成功回调与停止并发时丢弃候选补丁。

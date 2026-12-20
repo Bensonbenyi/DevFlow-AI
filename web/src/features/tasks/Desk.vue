@@ -20,6 +20,7 @@ async function toggleCodex(){
   try{
     const result=await api<{enabled:boolean}>('/admin/agents/codex',{enabled:!options.value.codex},'PATCH')
     options.value.codex=result.enabled
+    options.value=await api<Options>('/options')
   }catch(e){fail(e)}
 }
 /** 注销后销毁当前视图。 */
@@ -42,6 +43,6 @@ async function logout(){
 <Members v-if="options?.admin" :repos="options.repositories.map(r=>r.repoId)"/><Audits v-if="options?.admin"/></template>
 <TaskCenter v-else-if="route.name==='center' && options" :admin="options.admin"/>
 <NewTask v-else-if="!route.params.id && options" :options="options"/>
-<TaskDetail :codex="!!options?.codex" v-if="route.params.id && route.name!=='admin'"/>
+<TaskDetail :reviewers="options?.reviewers??[]" :codex="!!options?.codex" v-if="route.params.id && route.name!=='admin'"/>
 </main>
 </template>

@@ -1,6 +1,7 @@
 /** 通过 R2DBC 保存任务、事件、名额和补丁。 */
 package io.devflow.task;
 import io.devflow.domain.Actor;
+import io.devflow.agent.ReviewReport;
 import io.devflow.domain.Command;
 import io.devflow.domain.Created;
 import io.devflow.domain.Event;
@@ -45,7 +46,7 @@ public class Store {
     /** 将同一行的请求与运行信息还原为任务快照。 */
     public static Job map(Readable r){
         var c=new Command(r.get("request_id",String.class),r.get("repo_id",String.class),r.get("branch",String.class),
-            r.get("file",String.class),r.get("description",String.class),r.get("acceptance_criteria",String.class),r.get("agent",String.class),r.get("title",String.class),r.get("scope",String.class),Objects.toString(r.get("source_task_id",Long.class),null));
+            r.get("file",String.class),r.get("description",String.class),r.get("acceptance_criteria",String.class),r.get("agent",String.class),r.get("title",String.class),r.get("scope",String.class),Objects.toString(r.get("source_task_id",Long.class),null),r.get("review_agent",String.class));
         return new Job(r.get("id",Long.class),r.get("attempt",Integer.class),c,r.get("source",String.class),
             r.get("sha",String.class),r.get("status",String.class),r.get("phase",String.class),r.get("version",Long.class),
             r.get("seq",Long.class),r.get("created_at",OffsetDateTime.class).toInstant(),
@@ -76,11 +77,12 @@ public class Store {
     /** 归属只来自已认证主体。 */
     public Mono<Created> create(Command c,String source,String sha,String actor){
         var insert=db.sql("""
-            insert into tasks(source_task_id,creator_id,request_id,repo_id,branch,file,description,acceptance_criteria,source,sha,title,scope,agent,model)
-            values(:parent,:actor,:req,:repo,:branch,nullif(:file,''),:description,:criteria,:source,:sha,:title,:scope,:agent,:model) returning *
+            insert into tasks(source_task_id,creator_id,request_id,repo_id,branch,file,description,acceptance_criteria,source,sha,title,scope,agent,model,review_agent)
+            values(:parent,:actor,:req,:repo,:branch,nullif(:file,''),:description,:criteria,:source,:sha,:title,:scope,:agent,:model,:reader) returning *
             """).bind("parent",parameter(Long.class,c.sourceTaskId()==null?null:Long.valueOf(c.sourceTaskId())))
             .bind("actor",actor).bind("req",c.requestId()).bind("repo",c.repoId()).bind("branch",c.branch()).bind("scope",c.scope()).bind("file",c.directory()?"":c.file())
             .bind("description",c.description()).bind("criteria",c.acceptanceCriteria()).bind("source",source).bind("sha",sha)
+            .bind("reader",parameter(String.class,c.reviewAgent()))
             .bind("agent",Objects.toString(c.agent(),"builtin")).bind("model","codex".equals(c.agent())?"gpt-5.4-mini":"glm-5.3-flash")
             .bind("title",c.title()).map(Store::map).one()
             .flatMap(j->db.sql("insert into dispatch_outbox(task_id,attempt) values(:id,:a)")
@@ -157,7 +159,7 @@ public class Store {
     }
 
     /** 在绑定 SQL 参数之前清理已配置凭据、常见密钥和 PostgreSQL 不接受的空字符。 */
-    private String redact(String text){
+    public String redact(String text){
         if(text==null)return null;
         for(String value:credentials)text=text.replace(value,"[已脱敏]");
         return Command.SECRET.matcher(text.replace('\0','�')).replaceAll("[已脱敏]");
@@ -238,7 +240,7 @@ public class Store {
     /** 预览读取已落库的文件统计，旧任务按补丁即时计算。 */
     public Mono<Map<String,Object>> preview(long id){
         return db.sql("""
-            select patch,file_stats::text as stats,(
+            select patch,file_stats::text as stats,agent_review::text as report,(
                 select message from task_events e
                 where e.task_id=tasks.id and e.attempt=tasks.attempt and e.type='phase'
                   and e.message like 'VERIFY %' and right(e.message,64)=task_artifacts.digest
@@ -247,17 +249,25 @@ public class Store {
             """)
             .bind("id",id).map(r->{
                 String patch=r.get("patch",String.class),stats=r.get("stats",String.class);
-                return Map.<String,Object>of("patch",patch,"verification",Objects.toString(r.get("evidence"),"NOT_RUN"),"files",stats==null?PatchStats.parse(patch):Worker.JSON.readTree(stats));
+                Map<String,Object> preview=new LinkedHashMap<>();
+                preview.put("patch",patch);
+                preview.put("verification",Objects.toString(r.get("evidence"),"NOT_RUN"));
+                preview.put("files",stats==null?PatchStats.parse(patch):Worker.JSON.readTree(stats));
+                if(r.get("report",String.class)!=null)preview.put("agentReview",Worker.JSON.readTree(r.get("report",String.class)));
+                return preview;
             }).one().switchIfEmpty(Mono.error(new Failure(404,"NO_PATCH")));
     }
 
     /** 保存 UTF-8 补丁、字节数与 SHA-256 摘要。 */
-    public Mono<Void> artifact(long id,String patch){
+    public Mono<Void> artifact(long id,String patch){return artifact(id,patch,null);}
+    /** 审查结果和补丁不可分离，摘要由数据库再次核对。 */
+    private Mono<Void> artifact(long id,String patch,ReviewReport report){
         return Mono.defer(()->{
             try {
                 byte[] data=patch.getBytes(StandardCharsets.UTF_8);
                 String digest=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
-                return db.sql("insert into task_artifacts(task_id,patch,bytes,digest,file_stats) values(:id,:patch,:size,:digest,cast(:stats as jsonb))")
+                return db.sql("insert into task_artifacts(task_id,patch,bytes,digest,file_stats,agent_review) values(:id,:patch,:size,:digest,cast(:stats as jsonb),cast(:report as jsonb))")
+                    .bind("report",parameter(String.class,report==null?null:Worker.JSON.writeValueAsString(report)))
                     .bind("id",id).bind("patch",patch).bind("size",data.length).bind("digest",digest)
                     .bind("stats",Worker.JSON.writeValueAsString(PatchStats.parse(patch))).then();
             }catch(Exception e){return Mono.error(e);}
@@ -292,24 +302,29 @@ public class Store {
             .as(tx::transactional);
     }
     /** 远端只允许在有效租约内完成并收到停止确认的候选结果。 */
-    private Mono<Void> publish(Job j,String patch){
+    private Mono<Void> publish(Job j,String patch,ReviewReport report){
         return db.sql("""
             select not exists(select from execution_leases where task_id=:id and attempt=:a
                 and (stopped_at is null or stopped_at>=expires_at))
             """).bind("id",j.id()).bind("a",j.attempt()).map(r->r.get(0,Boolean.class)).one()
-            .flatMap(valid->valid?commitResult(j,patch,null):commitResult(j,null,"INTERRUPTED"));
+            .flatMap(valid->valid?commitResult(j,patch,null,report):commitResult(j,null,"INTERRUPTED"));
     }
     /** 控制面复核工作容器返回的补丁，真实凭据始终留在控制面。 */
-    public Mono<Void> settle(Job j,String patch,String reason){
+    public Mono<Void> settle(Job j,String patch,String reason){return settle(j,patch,reason,null);}
+    /** 选定独立审查时必须附带同一补丁的真实报告或明确失败记录。 */
+    public Mono<Void> settle(Job j,String patch,String reason,ReviewReport report){
+        if(reason==null&&j.input().reviewAgent()!=null&&report==null)return commitResult(j,null,"REVIEW_FAILED");
         if(reason==null && (patch.getBytes(StandardCharsets.UTF_8).length>1048576 ||
                 patch.indexOf(0)>=0 || !patch.equals(redact(patch)) ||
                 patch.lines().anyMatch(line->line.equals("GIT binary patch")||line.startsWith("Binary files "))))
             return commitResult(j,null,"DIFF_BLOCKED");
-        return reason==null?publish(j,patch):commitResult(j,patch,reason);
+        return reason==null?publish(j,patch,report):commitResult(j,patch,reason);
     }
 
     /** 校验代次与版本，同时提交结果、事件、产物和名额释放。 */
-    private Mono<Void> commitResult(Job j,String patch,String reason){
+    private Mono<Void> commitResult(Job j,String patch,String reason){return commitResult(j,patch,reason,null);}
+    /** 将只读意见附在唯一产物上，不能改变人工结论。 */
+    private Mono<Void> commitResult(Job j,String patch,String reason,ReviewReport report){
         String status=reason==null?"PENDING_REVIEW":"CANCELED".equals(reason)?"CANCELED":"FAILED";
         return get(j.id()).flatMap(current->db.sql("""
             update tasks set status=:s,reason=nullif(:r,''),phase='DONE',finished_at=clock_timestamp() where id=:id and attempt=:a
@@ -317,7 +332,7 @@ public class Store {
               where task_id=:id and attempt=:a and stopped_at is null) returning *
             """).bind("id",j.id()).bind("a",j.attempt()).bind("s",status).bind("r",reason==null?"":reason)
             .bind("expected",j.status()).bind("version",current.version()).map(Store::map).one()).switchIfEmpty(Mono.error(new Failure(409,"STATE_CONFLICT")))
-            .flatMap(done->(reason==null?artifact(j.id(),patch):Mono.<Void>empty())
+            .flatMap(done->(reason==null?(report==null?artifact(j.id(),patch):artifact(j.id(),patch,report)):Mono.<Void>empty())
                 .then(event(done,"status",reason==null||status.equals(reason)?status:status+" / "+reason))
                 .then(("INTERRUPTED".equals(reason)||"TIMEOUT".equals(reason))?
                     audit("SYSTEM",reason,j.id(),null,null,reason):Mono.empty())

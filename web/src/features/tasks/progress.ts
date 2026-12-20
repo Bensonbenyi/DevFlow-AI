@@ -13,6 +13,7 @@ const labels:Record<string,string>={
   SENSITIVE_CONTENT:'检测到敏感内容，已停止操作',AGENT_FAILED:'模型调用失败或响应无效',
   list_files:'列出文件',search:'搜索文本',create_file:'新建文件',
   read_file:'读取文件',replace_text:'替换文本',finish:'结束编辑',unknown:'未知工具',
+  REVIEW_RESULT:'独立审查结果',independent_review:'独立审查',
   REVIEW_FAILED:'只读复核失败',sub_review:'只读子 Agent',CLEAR:'未发现遗漏，仍需人工验收',FINDINGS:'发现遗漏',
   OK:'成功',NO_MATCH:'原文无法唯一匹配，未修改文件'
 }
@@ -30,6 +31,7 @@ export function progressText(event:Progress){
     const outcome=code==='PASS'?'通过':code==='COMPILE_FAILED'?'编译失败':'未通过'
     return ['离线验证'+outcome,...evidence].join(' · ')
   }
+  if(event.type==='phase' && event.message.startsWith('REVIEW '))return '开始独立审查 · '+event.message.slice(7)
   if(!call && event.type==='log')return event.message
   if(!call)return event.message.split(' / ').map(describe).join(' · ')
   const prefix='第 '+call.step+' 轮'

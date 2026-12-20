@@ -53,7 +53,7 @@ class RemoteIT {
         assertEquals(0,keytool.start().waitFor());
         try(var a=node("node-a",0);var b=node("node-b",0);
             var context=(ReactiveWebServerApplicationContext)new SpringApplicationBuilder(App.class,FlowIT.Fakes.class).run(
-                "--server.port=0","--devflow.nodes.enabled=true","--devflow.nodes.token="+token,
+                "--server.port=0","--devflow.multi-agent=true","--devflow.nodes.enabled=true","--devflow.nodes.token="+token,
                 "--devflow.nodes.urls=https://127.0.0.1:"+a.port()+",https://127.0.0.1:"+b.port(),
                 "--devflow.nodes.trust="+p12,"--devflow.nodes.password="+token,"--devflow.instance=control",
                 "--spring.r2dbc.url=r2dbc:postgresql://127.0.0.1:55437/devflow_test")){
@@ -66,7 +66,8 @@ class RemoteIT {
                 Path.of("../docs/samples/i01/greeting.bundle").toAbsolutePath().toString(),"greeting-demo");
             var ids=new ArrayList<Long>();
             for(String label:List.of("one","two","three","hang","after")){
-                var c=new Command(UUID.randomUUID().toString(),"greeting-demo","main","Greeting.java",label,"four","builtin").validate();
+                var c=new Command(UUID.randomUUID().toString(),"greeting-demo","main","Greeting.java",label,"4 checks","builtin",null,"file",null,
+                    label.equals("after")?"builtin":null).validate();
                 ids.add(store.create(c,"LOCAL",repo.resolve(c).block()).block().job().id());
             }
             try{
@@ -112,6 +113,7 @@ class RemoteIT {
                 try(var restored=node("node-b",port)){
                     assertEquals("INTERRUPTED",await(hanging.id(),"FAILED").reason());
                     await(ids.getLast(),"PENDING_REVIEW");
+                    assertEquals("CLEAR",Worker.JSON.valueToTree(store.preview(ids.getLast()).block().get("agentReview")).path("status").asString());
                 }
                 assertThrows(Failure.class,()->store.settle(hanging,patch,null).block());
                 assertThrows(Failure.class,()->store.settle(first,patch,null).block());

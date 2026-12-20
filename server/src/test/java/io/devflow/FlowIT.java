@@ -55,7 +55,7 @@ class FlowIT {
     static class Fakes {
         // 用测试信号控制结束时间，避免慢机器上抢占名额的断言依赖固定延迟。
         final Sinks.One<Void> allowEdit=Sinks.one(),second=Sinks.one(),third=Sinks.one();
-        final AtomicInteger aborted=new AtomicInteger();
+        final AtomicInteger aborted=new AtomicInteger(),reviewCanceled=new AtomicInteger();
         volatile boolean pause;
         // 只有测试远端使用这些随机占位凭据，模拟服务端撤销与客户端换钥。
         volatile String expected=UUID.randomUUID().toString(),provided=expected;
@@ -95,7 +95,8 @@ class FlowIT {
                     if(source.contains("wait-fixture"))return Mono.<byte[]>never().block();
                     var item=Map.of("id","msg_123","type","message","role","assistant","status","completed",
                         "content",List.of(Map.of("type","output_text","annotations",List.of(),"text",
-                        Worker.JSON.writeValueAsString(Map.of("content","/** 测试替换。 */\nclass Greeting {}\n")))));
+                        Worker.JSON.writeValueAsString(Map.of("content",source.contains("独立只读审查")?
+                            "{\"status\":\"FINDINGS\",\"note\":\"遗漏边界\"}":"/** 测试替换。 */\nclass Greeting {}\n")))));
                     StringBuilder response=new StringBuilder();
                     for(var event:List.of(Map.of("type","response.created","response",Map.of("id","resp_123")),
                         Map.of("type","response.output_item.done","item",item,"output_index",0),
@@ -114,6 +115,9 @@ class FlowIT {
                 public io.devflow.model.Session open(Command input){return editor().open(input);}
                 /** 只查看候选差异和验收条件的独立替身。 */
                 public io.devflow.model.Session review(String criteria,String patch){
+                    if(criteria.equals("review-error"))return ignored->Mono.error(new Failure("AGENT_FAILED"));
+                    if(criteria.equals("review-timeout"))return ignored->Mono.error(new java.util.concurrent.TimeoutException());
+                    if(criteria.equals("review-cancel"))return ignored->Mono.<Action>never().doOnCancel(reviewCanceled::incrementAndGet);
                     assertEquals("4 checks",criteria);
                     assertTrue(patch.startsWith("diff --git a/Greeting.java"));
                     assertFalse(patch.contains("verify-ok"));
@@ -1087,6 +1091,90 @@ class FlowIT {
                 assertEquals("REJECTED",store.review(job.id(),"REJECT","重复测试").block().status());
             }
         }finally{runner.verifyGreeting=false;}
+    }
+
+    /** 构造固定两阶段请求，任务条件仍由发起人给出。 */
+    Command reviewed(String label,String criteria,String author,String reader){
+        return new Command(UUID.randomUUID().toString(),"greeting-demo","main","Greeting.java",label,criteria,
+            author,null,"file",null,reader);
+    }
+
+    /** 测试前准备原始 P05 基准与真实登录。 */
+    void prepareReview()throws Exception{
+        web=LoginSession.admin("http://127.0.0.1:"+port).client();
+        Files.createDirectories(repos.root);
+        git(repos.root,"-c","protocol.file.allow=always","clone","-b","main",
+            Path.of("../docs/samples/i01/greeting.bundle").toAbsolutePath().toString(),"greeting-demo");
+    }
+
+    /** 串行审查保留原补丁，失败可见且不会替代人工结论。 */
+    @Test void multiReview()throws Exception{
+        prepareReview();
+        var builtin=(BuiltinAgentAdapter)runner.agent;
+        var input=reviewed("verify-ok","4 checks","builtin","builtin");
+        post("",input).expectStatus().isForbidden().expectBody().returnResult();
+        runner.reviews.enabled=true;
+        try{
+            web.get().uri("/api/v1/options").exchange().expectStatus().isOk().expectBody().jsonPath("$.reviewers[0]").isEqualTo("builtin");
+            for(String label:List.of("verify-ok","verify-fail")){
+                long start=System.nanoTime();
+                var job=waitFor(create(label.equals("verify-ok")?input:reviewed(label,"4 checks","builtin","builtin")));
+                assertEquals("PENDING_REVIEW",job.status(),job.reason());
+                var preview=store.preview(job.id()).block();
+                var review=Worker.JSON.valueToTree(preview.get("agentReview"));
+                assertEquals("FINDINGS",review.path("status").asString());
+                assertFalse(preview.get("patch").toString().contains("isBlank"));
+                assertEquals(3,review.path("implementation").path("calls").asInt());
+                assertEquals(1,review.path("review").path("calls").asInt());
+                assertEquals(12,review.path("review").path("tokens").asInt());
+                System.out.println("X05 "+label+" ms="+(System.nanoTime()-start)/1000000+" "+review);
+                store.review(job.id(),"REJECT","遗漏").block();
+                assertThrows(Failure.class,()->store.review(job.id(),"ACCEPT","").block());
+            }
+            for(String mode:List.of("error","timeout","budget","cancel")){
+                builtin.callLimit=mode.equals("budget")?3:12;
+                long id=create(reviewed("verify-fail","review-"+mode,"builtin","builtin"));
+                if(mode.equals("cancel")){
+                    Flux.interval(Duration.ofMillis(100)).concatMap(t->store.events(id,0))
+                        .filter(e->e.call()!=null&&"independent_review".equals(e.call().tool())).next().block(Duration.ofSeconds(12));
+                    Thread.sleep(150);
+                    store.cancel(id).block();
+                    assertEquals("CANCELED",waitFor(id).status());
+                    assertEquals(1,fakes.reviewCanceled.get());
+                    assertTrue(store.active().blockOptional().isEmpty());
+                    assertTrue(ContainerSession.docker("ps","-aq","--filter=label=devflow.task="+id).isBlank());
+                    continue;
+                }
+                assertEquals("PENDING_REVIEW",waitFor(id).status());
+                String status=Worker.JSON.valueToTree(store.preview(id).block().get("agentReview")).path("status").asString();
+                assertEquals(Map.of("error","REVIEW_FAILED","timeout","TIMEOUT","budget","STEP_LIMIT").get(mode),status);
+            }
+            runner.reviews.enabled=false;
+            long id=store.replay(input.validate(),LoginSession.admin("http://127.0.0.1:"+port).id()).block().job().id();
+            web.get().uri("/api/v1/tasks/"+id+"/diff?format=json").exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.agentReview.status").isEqualTo("FINDINGS");
+            post("",input).expectStatus().isOk().expectBody().jsonPath("$.id").isEqualTo(""+id);
+            var single=waitFor(create(command("normal")));
+            assertFalse(store.preview(single.id()).block().containsKey("agentReview"));
+        }finally{runner.reviews.enabled=false;builtin.callLimit=12;}
+    }
+
+    /** 真实 CLI 在两个角色间互换，网络出口使用固定响应，核对双方用量。 */
+    @Test @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="P06_CLI",matches="1")
+    void externalReview()throws Exception{
+        prepareReview();
+        switchAgent(true);
+        runner.reviews.enabled=true;
+        try{
+            for(String author:List.of("builtin","codex")){
+                var input=reviewed("verify-fail","4 checks",author,author.equals("builtin")?"codex":"builtin");
+                var job=waitFor(create(input));
+                assertEquals("PENDING_REVIEW",job.status(),job.reason());
+                var review=Worker.JSON.valueToTree(store.preview(job.id()).block().get("agentReview"));
+                assertEquals("FINDINGS",review.path("status").asString(),review.toString());
+                assertEquals(30,review.path(author.equals("codex")?"implementation":"review").path("tokens").asInt());
+            }
+        }finally{runner.reviews.enabled=false;switchAgent(false);}
     }
 
     /** 新建内置任务后按同一 SHA 重做，禁用后历史仍可访问。 */

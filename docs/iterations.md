@@ -342,3 +342,13 @@ java -XX:ActiveProcessorCount=2 -Xmx256m -Dloader.main=io.devflow.remote.NodeSer
 scripts/build-worker.ps1 重建本机与节点镜像后才能启用 DEVFLOW_SUBAGENT=true。默认关闭。首次 finish 前仅预览一次补丁（复核输入最多 128 KiB），独立智谱会话只有 report 工具，保留思考策略。只向父会话返回经校验的简短意见，事件标记 sub_review、结论、耗时和用量。失败或超限停止，不视作通过。回退关闭开关并重启。
 
 Maven verify "-Dtest=BudgetTest,AgentTest" "-Dit.test=FlowIT#subReview" 与 test "-Dtest=SubAgentTest,BudgetTest" 通过。前端类型、5 项测试、构建通过。真实 PostgreSQL 和容器，模型替身复跑 P05 同 SHA 样本。单 Agent 的 verify-ok、verify-fail 均遗漏空白姓名，各 3 次 36 tokens，2872、2961 ms。复核后两项都报告遗漏，第一项修正，第二项仍遗漏，分别 7 次 84 tokens、6 次 72 tokens，2820、2853 ms。替身预设反馈，不据此推断真实模型收益或收费。另测拒绝写入、派生和伪造报告，取消与超时释放调用名额。下一轮验证人工选择的独立复核。
+
+## X05 · 固定顺序的独立审查
+
+V14 增加可选审查者与补丁内的独立意见。DEVFLOW_MULTIAGENT=true 后仍需用户逐项选择，与 X04 同开会拒绝启动。内置审查使用全新智谱会话。Codex 需先按 P06 核验镜像并由管理员开启，审查时只接收结构化输入，不能调用文件工具。执行者的容器回收确认后才启动审查，沿用原名额、父任务取消和总预算。按冻结的 SHA-256 一起保存补丁与报告。审查失败时明确记录原因和未知用量，保留可验收的完整补丁，整项任务取消或超时则不发布。关闭开关后历史报告仍随授权补丁可查，重做时需重新选择。
+
+- 设置 P06_CLI=1，Maven verify "-Dtest=SubAgentTest,CodexTest" "-Dit.test=FlowIT#multiReview+externalReview" 通过。#854、#855 对调实现与审查角色，真实 CLI 0.179.0 + 固定 Responses 替身，CLI 用量各 30 tokens。内置模型也使用替身。#856、#857 与 X04 同一批 verify-ok、verify-fail 的单 Agent 结果对照，补丁均保持 3fc2347455dd07eeae83b7d84380f34119976f88d41c3e8a3875bf9d7556e0a6，遗漏均被报告，实际修改仍有两项未覆盖空白姓名。3 次 36 tokens 增至 4 次 48 tokens，端到端 2872、2961 ms 对比 3390、3002 ms。未调用真实付费模型，无法据替身推断实际质量或费用，保持默认关闭。
+- #858～862 覆盖错误、审查超时、次数用尽、取消和回到单 Agent。Chrome 执行 node scripts/verify-agents.mjs 验证角色选择、范围变化、超时显示、重做和关闭。后续可在独立授权下用真实模型和更多历史任务复测。
+- 跨阶段回归 I05_BROWSER=1、P06_CLI=1 运行 scripts/verify.ps1。V2 升至 V14 与空库迁移通过，31 项单元、30 项集成通过，云端隔离、公网 Git、原 I09 负载和 RabbitIT 按开关跳过。消息链路另见 X02。依赖 All 208 项一致。用正式 JAR 同开两个复核开关，启动按预期拒绝 REVIEW_MODE_CONFLICT。
+- 跨阶段负载 scripts/verify-node-load.ps1 使用开发机上的两个独立 Java 进程（各限制 2 个可见 CPU，控制面堆 512 MiB、节点 256 MiB）、测试库与真实无网容器，Chrome 三个会话持续三分钟。108 次列表请求 P95 37 ms，180 条日志到页面 P95 488 ms，容器峰值 45,740,032 字节，D 盘余量约 926 GB。全程只占一个名额，200 秒延时模型替身完成后收到 FINDINGS，任务留待人工验收、无残留容器。未验证不同主机间的真实网络延迟。
+- 最终补测 Maven verify "-Dit.test=RemoteIT,FlowIT#multiReview+failureSettlement" 通过 33 项单元和 3 项集成，覆盖互斥、超预算、落库回滚与节点恢复后再独立审查。另在 V14 复跑 RabbitIT 成功。前端类型检查、6 项测试、生产构建和 Chrome 用例均通过。
